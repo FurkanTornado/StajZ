@@ -9,6 +9,8 @@
     "esModuleInterop": true,
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
+    "jsx": "react-jsx",
+    "allowSyntheticDefaultImports": true,
     "types": ["node"],
     "baseUrl": ".",
     "paths": {
@@ -18,6 +20,6 @@
       "@stajz/testkit": ["packages/testkit/src/index.ts"]
     }
   },
-  "include": ["packages/**/*.ts", "vitest.config.ts"],
+  "include": ["apps/**/*.ts", "apps/**/*.tsx", "packages/**/*.ts", "packages/**/*.tsx", "tests/**/*.ts", "tests/**/*.tsx", "vitest.config.ts"],
   "exclude": ["node_modules", "**/node_modules/**"]
 }
