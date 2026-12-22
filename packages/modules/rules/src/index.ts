@@ -207,6 +207,13 @@ function parseFormDate(value: string | undefined): number | undefined {
   return parseDate(value);
 }
 
+function parseSystemDate(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  if (value.includes("T")) return parseIstanbulTimestamp(value);
+  const iso = value.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  return iso ? dayNumber(Number(iso[1]), Number(iso[2]), Number(iso[3])) : undefined;
+}
+
 function parseIstanbulTimestamp(value: string | undefined): number | undefined {
   if (value === undefined) return undefined;
   const timestamp = Date.parse(value);
@@ -258,6 +265,9 @@ function contactPhoneFinding(
   const enteredValue = value ?? "";
   const valid = oneOrMoreValidPhones(enteredValue);
   if (ruleId === "EK1-18" && !valid && /^(?:dahili\s*)?\d{1,6}$/iu.test(enteredValue.trim())) {
+    if ((isUncertain(input, "companyPhone") || isUncertain(input, "companyStampPhone")) && !oneOrMoreValidPhones(input.values.companyPhone) && !oneOrMoreValidPhones(input.values.companyStampPhone)) {
+      return result(ruleId, input, context, "uncertain", "Dahili numarayı doğrulamak için firma telefonu belirsiz.", "Firma telefonu ve dahili numara", enteredValue);
+    }
     const companyPhoneExists =
       oneOrMoreValidPhones(input.values.companyPhone) ||
       oneOrMoreValidPhones(input.values.companyStampPhone);
@@ -272,7 +282,7 @@ function isTurkishLetters(value: string): boolean {
 
 function validPersonName(value: string | undefined, allowTitles: boolean): boolean {
   if (blank(value) || value === undefined) return false;
-  let normalized = value.trim();
+  let normalized = value.normalize("NFC").trim();
   if (allowTitles) {
     normalized = normalized.replace(/^(?:(?:[A-Za-zÇĞİÖŞÜçğıöşü]{1,8})\.\s*)+/u, "");
   }
@@ -349,8 +359,11 @@ function rule02(input: RuleInput, context: RuleContext): Finding {
 function rule03(input: RuleInput, context: RuleContext): Finding {
   const value = input.values.nationalId;
   if (isUncertain(input, "nationalId")) return result("EK1-03", input, context, "uncertain", "Kimlik numarası güvenle okunamadı.", "Geçerli 11 haneli numara", value);
-  const digits = value?.trim().match(/^(\d{11})(?:\s*\/\s*[\p{L}. ]+)?$/u)?.[1];
-  const valid = digits !== undefined && taxIdValid(digits) && (!digits.startsWith("99") || !blank(input.values.nationality));
+  const match = value?.trim().match(/^(\d{11})(?:\s*\/\s*([\p{L}. ]+))?$/u);
+  const digits = match?.[1];
+  const suffixNationality = match?.[2]?.replace(/[.\s]/g, "");
+  const nationality = !blank(input.values.nationality) ? input.values.nationality : suffixNationality;
+  const valid = digits !== undefined && taxIdValid(digits) && (!digits.startsWith("99") || !blank(nationality));
   return result("EK1-03", input, context, valid ? "pass" : "issue", valid ? "Kimlik numarası biçim kontrolünden geçti." : "Kimlik numarası biçim kontrolünden geçmedi.", "Geçerli 11 haneli numara", value);
 }
 
@@ -438,7 +451,7 @@ function rule21(input: RuleInput, context: RuleContext): Finding {
   const startText = input.values.internshipStart;
   if (isUncertain(input, "studentApprovalDate") || isUncertain(input, "internshipStart")) return result("EK1-21", input, context, "uncertain", "Onay veya staj başlangıç tarihi güvenle okunamadı.", "Onay ve yükleme tarihi geçerli; yükleme en az 20 gün önce", `${approval ?? ""}/${uploadedAt}/${startText ?? ""}`);
   const approvalDay = parseFormDate(approval);
-  const uploadDay = uploadedAt?.includes("T") ? parseIstanbulTimestamp(uploadedAt) : parseFormDate(uploadedAt);
+  const uploadDay = parseSystemDate(uploadedAt);
   const startDay = parseFormDate(startText);
   if (uploadDay === undefined) return result("EK1-21", input, context, "uncertain", "Sistem yükleme zamanı eksik veya bozuk.", "Güvenilir sistem yükleme zamanı", uploadedAt);
   if (approvalDay === undefined || startDay === undefined) return result("EK1-21", input, context, "issue", "Onay veya başlangıç form tarihi eksik/geçersiz.", "Geçerli form tarihi", `${approval ?? ""}/${startText ?? ""}`);
@@ -494,8 +507,9 @@ function rule26(input: RuleInput, context: RuleContext): Finding {
     const status = dependentInputStatus(context);
     return result("EK1-26", input, context, status, "Bağımlı tarih veya E/H girdisi değerlendirmeye uygun değil.", "Profilde belirlenen bağımlı girdi davranışı", `${internshipStart ?? ""}/${internshipEnd ?? ""}/${saturdayWork ?? ""}`);
   }
-  const daysMatch = declaredInternshipDays?.normalize("NFC").match(/(\d+)\s*(iş\s+)?gün/iu);
-  const declared = daysMatch?.[2] === undefined ? daysMatch?.[1] : undefined;
+  if (isUncertain(input, "declaredInternshipDays")) return result("EK1-26", input, context, "uncertain", "Formdaki gün sayısı okunamadı.", String(context.profile.requiredInternshipWorkdays), declaredInternshipDays);
+  const dayMatches = declaredInternshipDays?.normalize("NFC").match(/\d+(?=\s*(?:iş\s+)?gün)/giu);
+  const declared = dayMatches?.at(-1);
   if (declared === undefined || Number(declared) !== context.profile.requiredInternshipWorkdays) {
     return result("EK1-26", input, context, "issue", "Formdaki gün sayısı profilin istediği değere eşit değil.", String(context.profile.requiredInternshipWorkdays), declaredInternshipDays);
   }
@@ -547,19 +561,5 @@ export const rules: Readonly<Record<KRuleId, RuleFunction>> = {
 };
 
 export function evaluateRule(ruleId: KRuleId, input: RuleInput, context: RuleContext): Finding {
-  const relevantFields: Readonly<Record<KRuleId, readonly (keyof RuleValues)[]>> = {
-    "EK1-01": ["studentNumber"], "EK1-02": ["studentName"], "EK1-03": ["nationalId", "nationality"],
-    "EK1-04": ["studentEmail", "studentPhone"], "EK1-05": ["companyName", "companyStampName"],
-    "EK1-06": ["activityArea", "companyStampActivityArea"], "EK1-07": ["companyPhone", "companyStampPhone"],
-    "EK1-08": ["companyEmail", "companyStampEmail"], "EK1-11": ["abroadInternship"],
-    "EK1-12": ["internshipStart", "internshipEnd"], "EK1-13": ["saturdayWork"], "EK1-14": ["paidInternship"],
-    "EK1-15": ["authorityName", "authorityStampName"], "EK1-16": ["authorityTitle", "authorityStampTitle"],
-    "EK1-17": ["authorityEmail", "authorityStampEmail"], "EK1-18": ["authorityPhone", "authorityStampPhone", "companyPhone", "companyStampPhone"],
-    "EK1-21": ["studentApprovalDate", "uploadedAt", "internshipStart"],
-    "EK1-26": ["internshipStart", "internshipEnd", "saturdayWork", "declaredInternshipDays"],
-  };
-  if (relevantFields[ruleId].some((field) => isUncertain(input, field))) {
-    return result(ruleId, input, context, "uncertain", "Sonucu etkileyen alanlardan en az biri belirsiz.", undefined, undefined);
-  }
   return rules[ruleId](input, context);
 }

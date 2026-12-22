@@ -30,7 +30,7 @@ export const baseValues: RuleValues = {
   authorityEmail: "yetkili@example.test",
   authorityPhone: "0500 000 00 01",
   studentApprovalDate: "08.07.2026",
-  uploadedAt: "09.07.2026",
+  uploadedAt: "2026-07-09",
   declaredInternshipDays: "Yaz stajı, 20 gün",
 };
 
@@ -160,23 +160,23 @@ export const ruleFixtures: readonly RuleFixture[] = [
   fx("FX-EK1-18-H01", "EK1-18", "issue", { authorityPhone: "Dahili 101", companyPhone: "", companyStampPhone: "" }),
   fx("FX-EK1-18-H02", "EK1-18", "issue", { authorityPhone: "", authorityStampPhone: "" }),
 
-  fx("FX-EK1-21-G01", "EK1-21", "pass", { studentApprovalDate: "09.07.2026", uploadedAt: "09.07.2026" }),
+  fx("FX-EK1-21-G01", "EK1-21", "pass", { studentApprovalDate: "09.07.2026", uploadedAt: "2026-07-09" }),
   fx("FX-EK1-21-H01", "EK1-21", "issue", { studentApprovalDate: "10.07.2026" }),
   fx("FX-EK1-21-H02", "EK1-21", "issue", { studentApprovalDate: "" }),
-  fx("FX-EK1-21-H03", "EK1-21", "issue", { uploadedAt: "29.07.2026" }),
-  fx("FX-EK1-21-A01", "EK1-21", "open_decision", { uploadedAt: "28.07.2026" }, { skipReason: "AK-01: tam 20 günün türü ve sınır yorumu açık." }),
-  fx("FX-EK1-21-A02", "EK1-21", "open_decision", { uploadedAt: "20.07.2026" }, { skipReason: "AK-01: takvim günü ile iş günü yorumu farklı sonuç veriyor." }),
+  fx("FX-EK1-21-H03", "EK1-21", "issue", { uploadedAt: "2026-07-29" }),
+  fx("FX-EK1-21-A01", "EK1-21", "open_decision", { uploadedAt: "2026-07-28" }, { skipReason: "AK-01: tam 20 günün türü ve sınır yorumu açık." }),
+  fx("FX-EK1-21-A02", "EK1-21", "open_decision", { uploadedAt: "2026-07-20" }, { skipReason: "AK-01: takvim günü ile iş günü yorumu farklı sonuç veriyor." }),
 
-  fx("FX-EK1-26-G01", "EK1-26", "pass", { uploadedAt: "29.06.2026", studentApprovalDate: "29.06.2026", internshipStart: "03.08.2026", internshipEnd: "28.08.2026" }),
+  fx("FX-EK1-26-G01", "EK1-26", "pass", { uploadedAt: "2026-06-29", studentApprovalDate: "29.06.2026", internshipStart: "03.08.2026", internshipEnd: "28.08.2026" }),
   fx("FX-EK1-26-S01", "EK1-26", "pass", { saturdayWork: "E", internshipEnd: "08.09.2026" }),
-  fx("FX-EK1-26-S02", "EK1-26", "pass", { uploadedAt: "20.05.2025", studentApprovalDate: "20.05.2025", internshipStart: "23.06.2025", internshipEnd: "21.07.2025" }, { evaluationDate: "2025-05-20" }),
-  fx("FX-EK1-26-S03", "EK1-26", "pass", { uploadedAt: "01.07.2025", studentApprovalDate: "01.07.2025", saturdayWork: "E", internshipStart: "11.08.2025", internshipEnd: "03.09.2025" }, { evaluationDate: "2025-07-01" }),
+  fx("FX-EK1-26-S02", "EK1-26", "pass", { uploadedAt: "2025-05-20", studentApprovalDate: "20.05.2025", internshipStart: "23.06.2025", internshipEnd: "21.07.2025" }, { evaluationDate: "2025-05-20" }),
+  fx("FX-EK1-26-S03", "EK1-26", "pass", { uploadedAt: "2025-07-01", studentApprovalDate: "01.07.2025", saturdayWork: "E", internshipStart: "11.08.2025", internshipEnd: "03.09.2025" }, { evaluationDate: "2025-07-01" }),
   fx("FX-EK1-26-H01", "EK1-26", "issue", { internshipEnd: "10.09.2026" }),
   fx("FX-EK1-26-H02", "EK1-26", "issue", { saturdayWork: "E" }),
   fx("FX-EK1-26-H03", "EK1-26", "issue", { declaredInternshipDays: "25 gün" }),
   fx("FX-EK1-26-H04", "EK1-26", "issue", { internshipStart: "24.08.2026", internshipEnd: "18.09.2026" }),
-  fx("FX-EK1-26-H05", "EK1-26", "issue", { uploadedAt: "01.06.2026", studentApprovalDate: "01.06.2026", internshipStart: "14.07.2026", internshipEnd: "11.08.2026" }),
-  fx("FX-EK1-26-A01", "EK1-26", "uncertain", { uploadedAt: "24.05.2027", studentApprovalDate: "24.05.2027", internshipStart: "05.07.2027", internshipEnd: "02.08.2027" }, { evaluationDate: "2027-05-24" }),
+  fx("FX-EK1-26-H05", "EK1-26", "issue", { uploadedAt: "2026-06-01", studentApprovalDate: "01.06.2026", internshipStart: "14.07.2026", internshipEnd: "11.08.2026" }),
+  fx("FX-EK1-26-A01", "EK1-26", "uncertain", { uploadedAt: "2027-05-24", studentApprovalDate: "24.05.2027", internshipStart: "05.07.2027", internshipEnd: "02.08.2027" }, { evaluationDate: "2027-05-24" }),
 ];
 
 export function makeRuleContext(fixture: RuleFixture): RuleContext {

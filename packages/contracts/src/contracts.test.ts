@@ -62,15 +62,25 @@ describe("contract schemas", () => {
   it("validates extraction results, analysis jobs and common errors", () => {
     expect(Value.Check(TextExtractionResultSchema, {
       status: "success",
-      execution: { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-model", modelVersion: "fixture-v1", taskProfileId: "t", taskProfileVersion: "1" },
       document: { id: "synthetic-document", type: "docx", version: 2 },
       method: "docx_text",
       text: "student.email=synthetic@example.test",
       segments: [{ text: "student.email=synthetic@example.test", location: { kind: "docx_paragraph", paragraphIndex: 0 } }],
     })).toBe(true);
     expect(Value.Check(TextExtractionResultSchema, {
-      status: "uncertain",
+      status: "success",
       execution: { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-model", modelVersion: "fixture-v1", taskProfileId: "t", taskProfileVersion: "1" },
+      document: { id: "synthetic-document", type: "pdf", version: 1 }, method: "ocr", text: "ok", segments: [],
+    })).toBe(true);
+    expect(Value.Check(TextExtractionResultSchema, {
+      status: "success", execution: { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-model", modelVersion: "fixture-v1", taskProfileId: "t", taskProfileVersion: "1" },
+      document: { id: "synthetic-document", type: "pdf", version: 1 }, method: "embedded_text", text: "ok", segments: [],
+    })).toBe(false);
+    for (const [type, method] of [["docx", "docx_text"], ["xlsx", "xlsx_values"], ["pdf", "embedded_text"]] as const) {
+      expect(Value.Check(TextExtractionResultSchema, { status: "success", document: { id: "synthetic-document", type, version: 1 }, method, text: "metin", segments: [] })).toBe(true);
+    }
+    expect(Value.Check(TextExtractionResultSchema, {
+      status: "uncertain",
       document: { id: "synthetic-document", type: "xlsx", version: 1 },
       method: "xlsx_values",
       explanation: "Formülün kayıtlı değeri yok.",
