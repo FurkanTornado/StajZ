@@ -1,0 +1,60 @@
+# Local development services only (NOT for staging or production).
+# Do not commit real credentials; set optional overrides in a gitignored `.env` file.
+#
+# Required locally before starting MinIO (no default secrets are stored in this file):
+#   STAJZ_MINIO_ROOT_USER=<local-dev-user>
+#   STAJZ_MINIO_ROOT_PASSWORD=<local-dev-password-min-8-chars>
+#
+# Optional port overrides (bound to 127.0.0.1 only):
+#   STAJZ_POSTGRES_PORT=5432
+#   STAJZ_MINIO_API_PORT=9000
+#   STAJZ_MINIO_CONSOLE_PORT=9001
+#
+# Note on MinIO image availability:
+# Upstream MinIO restricted anonymous pulls for community container tags after late 2025.
+# The tag below is pinned to avoid `:latest`; mirror locally or build from source if pulls fail.
+
+name: stajz-local-dev
+
+services:
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg16
+    restart: "no"
+    environment:
+      POSTGRES_USER: ${STAJZ_POSTGRES_USER:-stajz_dev}
+      POSTGRES_DB: ${STAJZ_POSTGRES_DB:-stajz_dev}
+      # Loopback-only local dev avoids hardcoding a password in Git.
+      POSTGRES_HOST_AUTH_METHOD: ${STAJZ_POSTGRES_HOST_AUTH_METHOD:-trust}
+    ports:
+      - "127.0.0.1:${STAJZ_POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - stajz_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  minio:
+    image: quay.io/minio/minio:RELEASE.2025-10-15T17-29-55Z
+    restart: "no"
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${STAJZ_MINIO_ROOT_USER:-}
+      MINIO_ROOT_PASSWORD: ${STAJZ_MINIO_ROOT_PASSWORD:-}
+    ports:
+      - "127.0.0.1:${STAJZ_MINIO_API_PORT:-9000}:9000"
+      - "127.0.0.1:${STAJZ_MINIO_CONSOLE_PORT:-9001}:9001"
+    volumes:
+      - stajz_minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  stajz_postgres_data:
+  stajz_minio_data:

@@ -1,0 +1,169 @@
+{
+  "schemaVersion": 1,
+  "syntheticOnly": true,
+  "baseFixture": "FX-TEMEL",
+  "records": [
+    {
+      "id": "FX-SYS-01",
+      "category": "ambiguous_read",
+      "expectedOutcome": "uncertain",
+      "affectedRules": ["EK1-07"],
+      "ac": ["AC-03"],
+      "input": {
+        "field": "companyPhone",
+        "candidates": ["0200 000 00 00", "0200 000 00 08"]
+      },
+      "expectation": {
+        "mustNotGuess": true,
+        "requiresHumanReview": true
+      }
+    },
+    {
+      "id": "FX-SYS-02",
+      "category": "conflicting_read",
+      "expectedOutcome": "uncertain",
+      "affectedRules": ["EK1-12", "EK1-26"],
+      "ac": ["AC-03"],
+      "input": {
+        "field": "internshipEnd",
+        "readings": [
+          { "source": "reader_a", "value": "11.09.2026" },
+          { "source": "reader_b", "value": "17.09.2026" }
+        ]
+      },
+      "expectation": {
+        "preserveBothReadings": true,
+        "requiresHumanReview": true
+      }
+    },
+    {
+      "id": "FX-SYS-03",
+      "category": "unreadable_document",
+      "expectedOutcome": "uncertain",
+      "affectedRules": [
+        "EK1-00", "EK1-01", "EK1-02", "EK1-03", "EK1-04",
+        "EK1-05", "EK1-06", "EK1-07", "EK1-08", "EK1-09",
+        "EK1-10", "EK1-11", "EK1-12", "EK1-13", "EK1-14",
+        "EK1-15", "EK1-16", "EK1-17", "EK1-18", "EK1-19",
+        "EK1-20", "EK1-21", "EK1-22", "EK1-25", "EK1-26"
+      ],
+      "ac": ["AC-01"],
+      "input": {
+        "documentReadable": false,
+        "fileOpens": true
+      },
+      "expectation": {
+        "mustNotEmitIssue": true,
+        "requiresHumanReview": true,
+        "allowReupload": true
+      }
+    },
+    {
+      "id": "FX-SYS-04",
+      "category": "technical_timeout",
+      "expectedOutcome": "technical_error",
+      "affectedRules": [],
+      "ac": ["AC-03", "AC-07"],
+      "input": {
+        "failedPort": "extraction",
+        "errorCode": "timeout"
+      },
+      "expectation": {
+        "platformFlowContinues": true,
+        "documentMarkedDefective": false
+      }
+    },
+    {
+      "id": "FX-SYS-05",
+      "category": "partial_technical_error",
+      "expectedOutcome": "technical_error",
+      "affectedRules": ["EK1-19", "EK1-20", "EK1-22"],
+      "ac": ["AC-07"],
+      "input": {
+        "availablePorts": ["extraction"],
+        "failedPort": "vision",
+        "errorCode": "unavailable"
+      },
+      "expectation": {
+        "deterministicRulesContinue": true,
+        "platformFlowContinues": true
+      }
+    },
+    {
+      "id": "FX-SYS-06",
+      "category": "stale_version",
+      "expectedOutcome": "version_stale",
+      "affectedRules": ["EK1-04"],
+      "ac": ["AC-01"],
+      "input": {
+        "v1FixtureId": "FX-EK1-04-H01",
+        "v2FixtureId": "FX-TEMEL",
+        "v2AnalysisCompleted": false
+      },
+      "expectation": {
+        "v1MarkedStale": true,
+        "v2Status": "queued",
+        "excludeV1FromCurrentMissingList": true
+      }
+    },
+    {
+      "id": "FX-SYS-07",
+      "category": "late_finishing_job",
+      "expectedOutcome": "bound_to_source_version",
+      "affectedRules": [],
+      "ac": ["AC-01", "AC-03"],
+      "input": {
+        "v1FixtureId": "FX-EK1-04-H01",
+        "v2FixtureId": "FX-TEMEL",
+        "v1FinishesAfterV2Upload": true
+      },
+      "expectation": {
+        "bindResultToVersion": 1,
+        "mustNotMutateVersion": 2
+      }
+    },
+    {
+      "id": "FX-SYS-08",
+      "category": "deterministic_repeatability",
+      "expectedOutcome": "deterministic",
+      "affectedRules": [],
+      "ac": ["AC-03"],
+      "input": {
+        "fixtureId": "FX-TEMEL",
+        "runs": 2
+      },
+      "expectation": {
+        "identicalResultsAcrossRuns": true
+      }
+    },
+    {
+      "id": "FX-SYS-09",
+      "category": "ai_warning_only",
+      "expectedOutcome": "submission_open",
+      "affectedRules": ["EK1-19"],
+      "ac": ["AC-04"],
+      "input": {
+        "fixtureId": "FX-EK1-19-H02",
+        "otherRulesStatus": "pass"
+      },
+      "expectation": {
+        "blocksSubmission": false,
+        "warningVisible": true
+      }
+    },
+    {
+      "id": "FX-SYS-10",
+      "category": "deterministic_error_open_decision",
+      "expectedOutcome": "open_decision",
+      "affectedRules": ["EK1-12"],
+      "ac": ["AC-04"],
+      "openDecision": "AK-04",
+      "input": {
+        "fixtureId": "FX-EK1-12-H01"
+      },
+      "expectation": {
+        "separateFromAiWarning": true
+      }
+    }
+  ]
+}

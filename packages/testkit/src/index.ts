@@ -1,139 +1,111 @@
-import {
-  AiPortError,
-  type AiPorts,
-  type CapabilityDeclaration,
-  type TaskProfile,
-} from "@stajz/ai-core";
-import type { CommonError, Finding, TextExtractionResult } from "@stajz/contracts";
+import type { AiPorts, TaskProfile } from "@stajz/ai-core";
+import type { Finding, TextExtractionResult } from "@stajz/contracts";
 import { evaluateRule, type RuleContext, type RuleInput, type RuleValues } from "@stajz/rules";
 import { fixtureContext } from "./fixtures/rule-fixtures.js";
+import { createConfigurableMockAiPorts, type MockBehavior } from "./mocks/mock-ai-ports.js";
 
-export type MockBehavior = "success" | "uncertain" | "timeout" | "technical_error";
-
-const allTaskTypes: CapabilityDeclaration["taskTypes"] = [
-  "chat",
-  "structured_extraction",
-  "vision_review",
-  "embedding",
-  "reranking",
-  "ocr",
-];
-
-const capabilities: CapabilityDeclaration = {
-  taskTypes: allTaskTypes,
-  structuredOutput: true,
-  toolCalls: true,
-  visionInput: true,
-  streaming: true,
-  embeddingDimensions: 3,
-  contextWindowTokens: 4096,
-  maxInputTokens: 2048,
-};
-const executionFor = (profile: TaskProfile) => ({ mode: "mock", isMock: true, providerId: profile.providerId, modelId: profile.modelId, modelVersion: "fixture-v1", taskProfileId: profile.id, taskProfileVersion: profile.version } as const);
-
-function failureFor(behavior: "timeout" | "technical_error"): CommonError {
-  return behavior === "timeout"
-    ? { code: "timeout", message: "Mock işlem zaman aşımına uğradı.", retryable: true }
-    : { code: "unavailable", message: "Mock teknik hata üretti.", retryable: true };
-}
-
-function throwIfFailure(behavior: MockBehavior): void {
-  if (behavior === "timeout" || behavior === "technical_error") {
-    throw new AiPortError(failureFor(behavior));
-  }
-}
-
-const uncertainFinding: Finding = {
-  id: "mock:1:EK1-01",
-  ruleId: "EK1-01",
-  ruleVersion: "mock-v1",
-  document: { id: "mock-document", type: "pdf", version: 1 },
-  status: "uncertain",
-  sourceType: "ai",
-  blocksSubmission: false,
-  aiExecution: { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-model", modelVersion: "fixture-v1", taskProfileId: "vision-review", taskProfileVersion: "1" },
-  explanation: "Mock sağlayıcı değeri kesinleştiremedi.",
-  location: { kind: "document" },
-};
+export type { MockBehavior } from "./mocks/mock-ai-ports.js";
+export {
+  createConfigurableMockAiPorts,
+  defaultMockCapabilities,
+  type AiPortKey,
+  type MockAiCallRecord,
+  type MockAiPortsController,
+  type MockAiPortsOptions,
+  type MockPortCallConfig,
+  type MockScenarioHandlers,
+} from "./mocks/mock-ai-ports.js";
+export {
+  createDeferred,
+  DEFAULT_SYNTHETIC_NOW_ISO,
+  FakeClock,
+  type Clock,
+  type Deferred,
+} from "./mocks/clock.js";
+export {
+  installNetworkGuard,
+  NetworkAccessBlockedError,
+  withNetworkGuard,
+  type NetworkAttempt,
+  type NetworkGuardHandle,
+} from "./mocks/network-guard.js";
+export {
+  InMemoryObjectStore,
+  ObjectStoreError,
+  type ObjectStoreBehavior,
+  type ObjectStoreOperation,
+  type ObjectStorePort,
+  type PutObjectInput,
+  type StoredObject,
+  type StoredObjectMeta,
+} from "./mocks/object-store.js";
+export {
+  InMemoryJobQueue,
+  type ClaimedJobHandle,
+  type EnqueueJobInput,
+  type EnqueueJobResult,
+  type JobEvent,
+  type JobHandler,
+  type QueuedJob,
+} from "./mocks/job-queue.js";
+export {
+  MockMalwareScanner,
+  SYNTHETIC_MALWARE_MARKER,
+  type MalwareScanCall,
+  type MalwareScanInput,
+  type MalwareScannerBehavior,
+  type MalwareScannerPort,
+  type MalwareScanResult,
+} from "./mocks/malware-scanner.js";
+export {
+  assertValidTestDatabaseName,
+  buildTestDatabaseName,
+  TEST_DB_PREFIX,
+  TestDatabaseGuardError,
+  TestDatabaseHelper,
+  type DatabaseCliCommand,
+  type DatabaseCommandOutput,
+  type DatabaseCommandRunner,
+  type TestDatabaseConnection,
+  type TestDatabaseHandle,
+  type TestDatabaseHelperOptions,
+} from "./db/test-database.js";
+export {
+  createSyntheticScenario,
+  SYNTHETIC_IDS,
+  type ScenarioApplicationStatus,
+  type ScenarioRole,
+  type SyntheticActor,
+  type SyntheticAnalysisRun,
+  type SyntheticApplication,
+  type SyntheticDepartment,
+  type SyntheticDocumentVersion,
+  type SyntheticScenarioDataset,
+} from "./scenarios/synthetic-scenarios.js";
+export {
+  VersionedAnalysisHarness,
+  type AnalysisJobPayload,
+  type VersionRecord,
+} from "./scenarios/versioned-analysis.js";
+export {
+  ChatActorFixtureSchema,
+  ChatFixtureFileSchema,
+  ChatFixtureRecordSchema,
+  ChatSourceSchema,
+  loadChatFixtures,
+  loadSystemFixtures,
+  SystemFixtureFileSchema,
+  SystemFixtureRecordSchema,
+  type ChatActorFixture,
+  type ChatFixtureFile,
+  type ChatFixtureRecord,
+  type ChatSourceFixture,
+  type SystemFixtureFile,
+  type SystemFixtureRecord,
+} from "./fixtures/system-chat-fixtures.js";
 
 export function createMockAiPorts(behavior: MockBehavior = "success"): AiPorts {
-  return {
-    chat: {
-      capabilities,
-      async complete(_request, profile) {
-        throwIfFailure(behavior);
-        const execution = executionFor(profile);
-        return behavior === "uncertain"
-          ? { status: "uncertain", execution, sourceIds: [] }
-          : { status: "pass", execution, text: "Sentetik yanıt.", sourceIds: ["source-1"] };
-      },
-    },
-    extraction: {
-      capabilities,
-      async extract(_request, profile) {
-        throwIfFailure(behavior);
-        const execution = executionFor(profile);
-        return behavior === "uncertain"
-          ? { status: "uncertain", execution, fields: [{ name: "studentNumber", value: null, confidence: "uncertain", source: { kind: "document" } }] }
-          : { status: "pass", execution, fields: [{ name: "studentNumber", value: "202313709999", confidence: "certain", source: { kind: "document" } }] };
-      },
-    },
-    vision: {
-      capabilities,
-      async review(_request, profile) {
-        throwIfFailure(behavior);
-        const execution = executionFor(profile);
-        return behavior === "uncertain"
-          ? { status: "uncertain", execution, findings: [{ ...uncertainFinding, aiExecution: execution }] }
-          : { status: "pass", execution, findings: [] };
-      },
-    },
-    embedding: {
-      capabilities,
-      async embed(_request, profile) {
-        throwIfFailure(behavior);
-        const execution = executionFor(profile);
-        return behavior === "uncertain"
-          ? { status: "uncertain", execution, vectors: [], dimensions: 3 }
-          : { status: "pass", execution, vectors: [[0.1, 0.2, 0.3]], dimensions: 3 };
-      },
-    },
-    reranking: {
-      capabilities,
-      async rerank(_request, profile) {
-        throwIfFailure(behavior);
-        const execution = executionFor(profile);
-        return behavior === "uncertain"
-          ? { status: "uncertain", execution, ranked: [] }
-          : { status: "pass", execution, ranked: [{ id: "candidate-1", score: 0.9 }] };
-      },
-    },
-    ocr: {
-      capabilities,
-      async recognize(request, profile) {
-        throwIfFailure(behavior);
-        const execution = executionFor(profile);
-        const document = { id: request.document.id, type: request.document.type, version: request.document.version } as const;
-        return behavior === "uncertain"
-          ? {
-              status: "uncertain",
-              execution,
-              document,
-              method: "ocr",
-              explanation: "Sentetik OCR sonucu belirsiz.",
-              alternatives: ["A", "8"],
-            }
-          : {
-              status: "success",
-              execution,
-              document,
-              method: "ocr",
-              text: "Sentetik OCR metni.",
-              segments: [{ text: "Sentetik OCR metni.", location: { kind: "page_region", page: 1, x: 0.1, y: 0.1, width: 0.5, height: 0.1 } }],
-            };
-      },
-    },
-  };
+  return createConfigurableMockAiPorts({ behavior }).ports;
 }
 
 export interface PortContractCase {
