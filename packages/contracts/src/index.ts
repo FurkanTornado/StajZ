@@ -187,7 +187,9 @@ export const SessionUserSchema = Type.Object({
   id: Type.String({ minLength: 1 }),
   displayName: Type.String({ minLength: 1 }),
   roles: Type.Array(RoleSchema, { minItems: 1 }),
-  assignedDepartmentIds: Type.Array(Type.String({ minLength: 1 })),
+  assignedDepartmentIds: Type.Array(Type.String({ minLength: 1 }), {
+    description: "Komisyon olarak görev verilen bölümlerin kimlikleri. Öğrenci bölümü bu listeye eklenmez.",
+  }),
   departmentId: Type.Optional(Type.String({ minLength: 1 })),
   isSynthetic: Type.Boolean(),
   capabilities: Type.Array(Type.String({ minLength: 1 })),

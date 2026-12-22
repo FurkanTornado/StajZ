@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Value } from "@sinclair/typebox/value";
-import { ApiErrorResponseSchema, CsrfTokenResponseSchema, ScenarioAccountListSchema, SessionErrorSchema, SessionResponseSchema } from "./index.js";
+import { ApiErrorResponseSchema, CsrfTokenResponseSchema, ScenarioAccountListSchema, SessionErrorSchema, SessionResponseSchema, SessionUserSchema } from "./index.js";
 
 describe("identity API schemas", () => {
   it("validates the HTTP error envelope separately from the internal error type", () => {
@@ -24,8 +24,8 @@ describe("identity API schemas", () => {
       user: {
         id: "synthetic-user-a",
         displayName: "Sentetik Öğrenci A",
-        roles: ["student"],
-        assignedDepartmentIds: ["synthetic-department-a"],
+        roles: ["student", "commission"],
+        assignedDepartmentIds: ["synthetic-department-b"],
         departmentId: "synthetic-department-a",
         isSynthetic: true,
         capabilities: ["student.home"],
@@ -33,11 +33,13 @@ describe("identity API schemas", () => {
       csrfToken: "a".repeat(43),
     };
     expect(Value.Check(SessionResponseSchema, session)).toBe(true);
+    expect(SessionUserSchema.properties.assignedDepartmentIds.description)
+      .toContain("Komisyon olarak görev verilen bölümlerin kimlikleri");
     expect(Value.Check(ScenarioAccountListSchema, {
-      items: [{ accountHandle: "student-a", displayLabel: "Bölüm SYN-A öğrenci", role: "student", departmentCode: "SYN-A", isSynthetic: true }],
+      items: [{ accountHandle: "student-a", displayLabel: "Bölüm A", role: "student", departmentCode: "SYN-A", isSynthetic: true }],
     })).toBe(true);
     expect(Value.Check(ScenarioAccountListSchema, {
-      items: [{ accountHandle: "student-a", displayLabel: "Bölüm SYN-A öğrenci", role: "student", departmentCode: "SYN-A", isSynthetic: false }],
+      items: [{ accountHandle: "student-a", displayLabel: "Bölüm A", role: "student", departmentCode: "SYN-A", isSynthetic: false }],
     })).toBe(false);
   });
 });

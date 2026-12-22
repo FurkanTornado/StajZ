@@ -17,14 +17,14 @@ const identityA: IdentityPrincipal = {
   assignments: [{ role: "student", departmentId: departmentA, departmentCode: "SYN-A" }],
 };
 const scenarios: ScenarioIdentity[] = [
-  { ...identityA, label: "Bölüm SYN-A öğrenci" },
+  { ...identityA, label: "Bölüm A" },
   {
     id: "synthetic-commission-a", accountHandle: "commission-a", displayName: "Sentetik Komisyon A", isSynthetic: true, active: true,
-    assignments: [{ role: "commission", departmentId: departmentA, departmentCode: "SYN-A" }], label: "Bölüm SYN-A komisyon",
+    assignments: [{ role: "commission", departmentId: departmentA, departmentCode: "SYN-A" }], label: "Bölüm A",
   },
   {
     id: "synthetic-admin", accountHandle: "demo-admin", displayName: "Sentetik Yönetici", isSynthetic: true, active: true,
-    assignments: [{ role: "admin", departmentId: null, departmentCode: null }], label: "Sentetik yönetici",
+    assignments: [{ role: "admin", departmentId: null, departmentCode: null }], label: "Yönetim hesabı",
   },
 ];
 
@@ -153,6 +153,26 @@ describe("G06 identity HTTP foundation", () => {
     expect(body.error.code).toBe("INVALID_INPUT");
     expect(body.error.requestId).toBe(response.headers["x-request-id"]);
     expect(JSON.stringify(body)).not.toContain("student-a");
+    await app.close();
+  });
+
+  it("uses the common error envelope for unknown routes and malformed JSON", async () => {
+    const repository = new MemoryIdentityRepository();
+    const app = buildApiApp({ config: makeConfig(), identityRepository: repository, identityProvider: providerFor(repository) });
+    const missing = await app.inject({ method: "GET", url: "/api/v1/unknown" });
+    const malformed = await app.inject({
+      method: "POST",
+      url: "/api/v1/auth/login",
+      headers: { "content-type": "application/json" },
+      payload: "{",
+    });
+
+    expect(missing.statusCode).toBe(404);
+    expect(Value.Check(ApiErrorResponseSchema, missing.json())).toBe(true);
+    expect(missing.json().error.code).toBe("NOT_FOUND");
+    expect(malformed.statusCode).toBe(400);
+    expect(Value.Check(ApiErrorResponseSchema, malformed.json())).toBe(true);
+    expect(malformed.json().error.code).toBe("INVALID_INPUT");
     await app.close();
   });
 

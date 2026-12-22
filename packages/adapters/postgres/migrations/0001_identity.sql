@@ -52,12 +52,12 @@ CREATE INDEX sessions_user_expiry_idx ON sessions(user_id, expires_at);
 
 CREATE TABLE audit_events (
   id uuid PRIMARY KEY,
-  actor_user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  actor_user_id uuid REFERENCES users(id) ON DELETE RESTRICT,
   actor_role identity_role NOT NULL,
   action varchar(100) NOT NULL,
   target_type varchar(100) NOT NULL,
   target_id varchar(200) NOT NULL,
-  department_id uuid REFERENCES departments(id) ON DELETE SET NULL,
+  department_id uuid REFERENCES departments(id) ON DELETE RESTRICT,
   request_id varchar(128) NOT NULL,
   metadata jsonb NOT NULL DEFAULT '{}'::jsonb,
   created_at timestamptz NOT NULL DEFAULT now()
@@ -72,3 +72,6 @@ $$;
 CREATE TRIGGER audit_events_append_only
   BEFORE UPDATE OR DELETE ON audit_events
   FOR EACH ROW EXECUTE FUNCTION reject_audit_event_mutation();
+CREATE TRIGGER audit_events_no_truncate
+  BEFORE TRUNCATE ON audit_events
+  FOR EACH STATEMENT EXECUTE FUNCTION reject_audit_event_mutation();

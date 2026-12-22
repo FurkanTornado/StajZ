@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createDatabase, PostgresIdentityRepository } from "@stajz/postgres";
 import { authorizeField, authorizeRecord, requireRole, ScenarioIdentityProvider } from "@stajz/identity";
 import { describe, expect, it } from "vitest";
@@ -6,7 +6,7 @@ import { buildApiApp } from "./app.js";
 import type { ApiConfig } from "./config.js";
 import type { ActorContext } from "@stajz/identity";
 
-const databaseUrl = process.env.G06_TEST_DATABASE_URL;
+const databaseUrl = process.env.TEST_DATABASE_URL;
 const postgresSuite = describe.skipIf(databaseUrl === undefined || databaseUrl.length === 0);
 
 function config(): ApiConfig {
@@ -60,7 +60,9 @@ postgresSuite("identity policy with PostgreSQL", () => {
       expect(dbName.rows[0]?.name.startsWith("stajz_g06_")).toBe(true);
       const accounts = await app.inject({ method: "GET", url: "/api/v1/auth/scenario-accounts" });
       expect(accounts.statusCode).toBe(200);
-      expect(accounts.json().items).toHaveLength(5);
+      expect(accounts.json().items.map((item: { accountHandle: string }) => item.accountHandle).sort()).toEqual(expect.arrayContaining([
+        "commission-a", "commission-b", "demo-admin", "student-a", "student-b",
+      ]));
       expect(new Set(accounts.json().items.map((item: { departmentCode: string | null }) => item.departmentCode).filter(Boolean)).size).toBe(2);
 
       const studentA = await login(app, "student-a");
@@ -89,6 +91,56 @@ postgresSuite("identity policy with PostgreSQL", () => {
       const anonymous = await app.inject({ method: "GET", url: "/api/v1/auth/me" });
       expect(anonymous.statusCode).toBe(401);
       expect(anonymous.json().error.code).toBe("UNAUTHENTICATED");
+    } finally {
+      await app.close();
+      await pool.end();
+    }
+  });
+
+  it("orders scenario accounts and assignments and isolates commission scope for a multi-role user", async () => {
+    if (databaseUrl === undefined) return;
+    const { db, pool } = createDatabase(databaseUrl);
+    const repository = new PostgresIdentityRepository(db);
+    const app = buildApiApp({ config: config(), identityRepository: repository, identityProvider: new ScenarioIdentityProvider(repository) });
+    try {
+      const departments = await pool.query<{ id: string; code: string }>(
+        "SELECT id, code FROM departments WHERE code IN ($1, $2)", ["SYN-A", "SYN-B"],
+      );
+      const departmentA = departments.rows.find((department) => department.code === "SYN-A")?.id;
+      const departmentB = departments.rows.find((department) => department.code === "SYN-B")?.id;
+      if (departmentA === undefined || departmentB === undefined) throw new Error("Synthetic department fixtures are missing.");
+
+      const userId = "00000000-0000-4000-8000-000000000626";
+      await pool.query(
+        "INSERT INTO users (id, account_handle, display_name, is_synthetic) VALUES ($1, $2, $3, true) ON CONFLICT DO NOTHING",
+        [userId, "dual-role-review", "Sentetik çok rollü kullanıcı"],
+      );
+      await pool.query(
+        "INSERT INTO role_assignments (id, user_id, role, department_id) VALUES ($1, $2, 'student', $3), ($4, $2, 'commission', $5) ON CONFLICT DO NOTHING",
+        ["00000000-0000-4000-8000-000000000636", userId, departmentA, "00000000-0000-4000-8000-000000000637", departmentB],
+      );
+
+      const accounts = await repository.listScenarioIdentities();
+      expect(accounts.map((account) => account.accountHandle)).toEqual([
+        "commission-a", "commission-b", "demo-admin", "dual-role-review", "student-a", "student-b",
+      ]);
+      const dualRoleIdentity = await repository.findScenarioIdentity("dual-role-review");
+      expect(dualRoleIdentity?.assignments.map((assignment) => assignment.role)).toEqual(["student", "commission"]);
+
+      const dualRoleSession = await login(app, "dual-role-review");
+      expect(dualRoleSession.session.user.roles).toEqual(["student", "commission"]);
+      expect(dualRoleSession.session.user.assignedDepartmentIds).toEqual([departmentB]);
+      const actor = {
+        userId: dualRoleSession.session.user.id,
+        roles: dualRoleSession.session.user.roles,
+        assignedDepartmentIds: dualRoleSession.session.user.assignedDepartmentIds,
+      };
+      const studentDepartmentRecord = { ownerUserId: "another-student", departmentId: departmentA };
+      const commissionDepartmentRecord = { ownerUserId: "another-student", departmentId: departmentB };
+      expect(authorizeRecord(actor, studentDepartmentRecord)).toMatchObject({ allowed: false, statusCode: 404 });
+      expect(authorizeField(actor, "internalNote", studentDepartmentRecord)).toMatchObject({ allowed: false, statusCode: 403 });
+      expect(authorizeRecord(actor, commissionDepartmentRecord)).toEqual({ allowed: true });
+      expect(authorizeField(actor, "internalNote", commissionDepartmentRecord)).toEqual({ allowed: true });
     } finally {
       await app.close();
       await pool.end();
@@ -155,6 +207,49 @@ postgresSuite("identity policy with PostgreSQL", () => {
       expect(logout.statusCode).toBe(204);
       expect(revoked.statusCode).toBe(401);
     } finally {
+      await app.close();
+      await pool.end();
+    }
+  });
+
+  it("restricts deletion of audit actors and departments and blocks TRUNCATE", async () => {
+    if (databaseUrl === undefined) return;
+    const { db, pool } = createDatabase(databaseUrl);
+    const repository = new PostgresIdentityRepository(db);
+    const app = buildApiApp({ config: config(), identityRepository: repository, identityProvider: new ScenarioIdentityProvider(repository) });
+    const client = await pool.connect();
+    try {
+      const user = await pool.query<{ id: string }>("SELECT id FROM users WHERE account_handle = $1", ["commission-a"]);
+      const institution = await pool.query<{ id: string }>("SELECT id FROM institutions WHERE code = $1", ["STAJZ-SYNTHETIC"]);
+      if (user.rows[0] === undefined || institution.rows[0] === undefined) throw new Error("Synthetic PostgreSQL fixtures are missing.");
+      const departmentId = randomUUID();
+      await pool.query("INSERT INTO departments (id, institution_id, code, name) VALUES ($1, $2, $3, $4)", [
+        departmentId, institution.rows[0].id, `AUDIT-${departmentId.slice(0, 8)}`, "Sentetik denetim bölümü",
+      ]);
+      await pool.query(
+        "INSERT INTO audit_events (id, actor_user_id, actor_role, action, target_type, target_id, department_id, request_id) VALUES ($1, $2, 'commission', 'test.restrict', 'department', $3::text, $3::uuid, $4)",
+        [randomUUID(), user.rows[0].id, departmentId, randomUUID()],
+      );
+
+      await client.query("BEGIN");
+      const expectRejected = async (query: string, values: unknown[] = []) => {
+        await client.query("SAVEPOINT expect_restrict");
+        try {
+          await expect(client.query(query, values)).rejects.toThrow();
+        } finally {
+          await client.query("ROLLBACK TO SAVEPOINT expect_restrict");
+          await client.query("RELEASE SAVEPOINT expect_restrict");
+        }
+      };
+      try {
+        await expectRejected("DELETE FROM users WHERE id = $1", [user.rows[0].id]);
+        await expectRejected("DELETE FROM departments WHERE id = $1", [departmentId]);
+        await expectRejected("TRUNCATE audit_events");
+      } finally {
+        await client.query("ROLLBACK");
+      }
+    } finally {
+      await client.release();
       await app.close();
       await pool.end();
     }

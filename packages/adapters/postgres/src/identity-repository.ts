@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import type { IdentityRepository, SessionInsert, SessionRevocation } from "@stajz/identity";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import * as schema from "./schema.js";
@@ -107,7 +107,8 @@ export class PostgresIdentityRepository implements IdentityRepository {
         eq(schema.users.isSynthetic, true),
         ...(accountHandle === undefined ? [] : [eq(schema.users.accountHandle, accountHandle)]),
         ...(userId === undefined ? [] : [eq(schema.users.id, userId)]),
-      ));
+      ))
+      .orderBy(asc(schema.users.accountHandle), asc(schema.roleAssignments.role), asc(schema.roleAssignments.departmentId));
     return rows;
   }
 
@@ -134,9 +135,9 @@ export class PostgresIdentityRepository implements IdentityRepository {
 
   private scenarioLabel(identity: IdentityPrincipal): string {
     const assignment = identity.assignments[0];
-    if (assignment === undefined) return "Sentetik hesap";
-    if (assignment.role === "admin") return "Sentetik yönetici";
-    const roleName = assignment.role === "commission" ? "komisyon" : "öğrenci";
-    return `Bölüm ${assignment.departmentCode ?? "sentetik"} ${roleName}`;
+    if (assignment === undefined) return "Demo hesabı";
+    if (assignment.role === "admin") return "Yönetim hesabı";
+    const departmentLabel = assignment.departmentCode?.replace(/^SYN-/, "") ?? "";
+    return departmentLabel.length > 0 ? `Bölüm ${departmentLabel}` : "Bölüm hesabı";
   }
 }

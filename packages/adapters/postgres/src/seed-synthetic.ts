@@ -1,6 +1,9 @@
 import "dotenv/config";
 import { createDatabase, assertOwnedDatabase } from "./database.js";
 import { departments, institutions, roleAssignments, users } from "./schema.js";
+import { assertSeedAllowed } from "./seed-guard.js";
+
+assertSeedAllowed(process.env.NODE_ENV);
 
 const connectionString = process.env.DATABASE_URL;
 if (connectionString === undefined || connectionString.length === 0) throw new Error("DATABASE_URL zorunludur.");
@@ -20,11 +23,11 @@ try {
       { id: "00000000-0000-4000-8000-000000000612", institutionId: "00000000-0000-4000-8000-000000000601", code: "SYN-B", name: "Sentetik Bölüm B" },
     ]).onConflictDoNothing();
     await transaction.insert(users).values([
-      { id: "00000000-0000-4000-8000-000000000621", accountHandle: "student-a", displayName: "Sentetik Öğrenci A", isSynthetic: true },
-      { id: "00000000-0000-4000-8000-000000000622", accountHandle: "commission-a", displayName: "Sentetik Komisyon A", isSynthetic: true },
-      { id: "00000000-0000-4000-8000-000000000623", accountHandle: "student-b", displayName: "Sentetik Öğrenci B", isSynthetic: true },
-      { id: "00000000-0000-4000-8000-000000000624", accountHandle: "commission-b", displayName: "Sentetik Komisyon B", isSynthetic: true },
-      { id: "00000000-0000-4000-8000-000000000625", accountHandle: "demo-admin", displayName: "Sentetik Yönetici", isSynthetic: true },
+      { id: "00000000-0000-4000-8000-000000000621", accountHandle: "student-a", displayName: "Öğrenci A", isSynthetic: true },
+      { id: "00000000-0000-4000-8000-000000000622", accountHandle: "commission-a", displayName: "Komisyon A", isSynthetic: true },
+      { id: "00000000-0000-4000-8000-000000000623", accountHandle: "student-b", displayName: "Öğrenci B", isSynthetic: true },
+      { id: "00000000-0000-4000-8000-000000000624", accountHandle: "commission-b", displayName: "Komisyon B", isSynthetic: true },
+      { id: "00000000-0000-4000-8000-000000000625", accountHandle: "demo-admin", displayName: "Yönetici", isSynthetic: true },
     ]).onConflictDoNothing();
     await transaction.insert(roleAssignments).values([
       { id: "00000000-0000-4000-8000-000000000631", userId: "00000000-0000-4000-8000-000000000621", role: "student", departmentId: "00000000-0000-4000-8000-000000000611" },
@@ -34,7 +37,7 @@ try {
       { id: "00000000-0000-4000-8000-000000000635", userId: "00000000-0000-4000-8000-000000000625", role: "admin", departmentId: null },
     ]).onConflictDoNothing();
   });
-  process.stdout.write(`${databaseName}: sentetik G06 hesapları hazırlandı (5 hesap, 2 bölüm).\n`);
+  process.stdout.write(`${databaseName}: sentetik hesaplar hazırlandı (5 hesap, 2 bölüm).\n`);
 } finally {
   await pool.end();
 }

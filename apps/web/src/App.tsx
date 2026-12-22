@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import type { Role, ScenarioAccount, SessionResponse, SessionUser } from "@stajz/contracts";
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@stajz/ui";
+import { requestLogout, requestScenarioLogin } from "./session-client.js";
 
 type ViewState = "checking" | "anonymous" | "authenticated";
 
@@ -27,15 +28,14 @@ function roleLabel(role: Role): string {
 }
 
 function roleCopy(role: Role): { heading: string; detail: string } {
-  if (role === "student") return { heading: "Öğrenci ana sayfası", detail: "Oturumunuz doğrulandı. Öğrenci alanı sonraki modüller için hazır." };
-  if (role === "commission") return { heading: "Komisyon ana sayfası", detail: "Oturumunuz doğrulandı. Yalnızca atanmış bölümünüzün kapsamı kullanılabilir." };
-  return { heading: "Yönetici ana sayfası", detail: "Oturumunuz doğrulandı. Yönetici alanı en az ayrıcalık ilkesiyle sınırlandırılmıştır." };
+  if (role === "student") return { heading: "Öğrenci ana sayfası", detail: "Giriş yaptınız. Öğrenci işlemleri burada yer alacak." };
+  if (role === "commission") return { heading: "Komisyon ana sayfası", detail: "Size atanan bölümün başvurularını bu alanda görebilirsiniz." };
+  return { heading: "Yönetici ana sayfası", detail: "Yönetici işlemleri bu alanda yer alacak." };
 }
 
-function LoginView({ onLogin }: { onLogin: (accountHandle: string, csrfToken: string) => Promise<void> }) {
+function LoginView({ onLogin }: { onLogin: (accountHandle: string) => Promise<void> }) {
   const [accounts, setAccounts] = useState<ScenarioAccount[]>([]);
   const [selectedAccount, setSelectedAccount] = useState("");
-  const [preAuthCsrfToken, setPreAuthCsrfToken] = useState("");
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [demoOpen, setDemoOpen] = useState(false);
@@ -55,12 +55,6 @@ function LoginView({ onLogin }: { onLogin: (accountHandle: string, csrfToken: st
         setAccounts(payload.items);
         setSelectedAccount(payload.items[0]?.accountHandle ?? "");
         setDemoOpen(true);
-        if (payload.items.length > 0) {
-          const csrfResponse = await fetch("/api/v1/auth/csrf", { credentials: "include", cache: "no-store" });
-          if (!csrfResponse.ok) throw new Error("Güvenlik belirteci alınamadı.");
-          const csrfPayload = await csrfResponse.json() as { csrfToken: string };
-          if (active) setPreAuthCsrfToken(csrfPayload.csrfToken);
-        }
       } catch {
         if (active) setError("Sunucuya ulaşılamadı. Daha sonra yeniden deneyin.");
       } finally {
@@ -72,11 +66,11 @@ function LoginView({ onLogin }: { onLogin: (accountHandle: string, csrfToken: st
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (selectedAccount.length === 0 || preAuthCsrfToken.length === 0) return;
+    if (selectedAccount.length === 0) return;
     setSubmitting(true);
     setError("");
     try {
-      await onLogin(selectedAccount, preAuthCsrfToken);
+      await onLogin(selectedAccount);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Giriş yapılamadı.");
     } finally {
@@ -92,7 +86,7 @@ function LoginView({ onLogin }: { onLogin: (accountHandle: string, csrfToken: st
           <div className="max-w-md">
             <p className="mb-3 text-sm font-semibold text-accent">Güvenli oturum</p>
             <h1 className="text-3xl font-semibold leading-tight tracking-tight sm:text-4xl">Staj sürecine güvenle başlayın.</h1>
-            <p className="mt-4 max-w-sm text-base leading-7 text-white/80">Rol ve bölüm erişimi sunucuda doğrulanır. Oturumunuz yalnızca bu tarayıcıda kullanılır.</p>
+            <p className="mt-4 max-w-sm text-base leading-7 text-white/80">Hesabınızla yalnızca size açık işlemleri yapabilirsiniz. Girişiniz bu tarayıcıda sürer.</p>
           </div>
           <p className="text-sm text-white/70">StajZ · Bölüm staj süreci</p>
         </div>
@@ -101,15 +95,15 @@ function LoginView({ onLogin }: { onLogin: (accountHandle: string, csrfToken: st
           <Card className="w-full border-0">
             <CardHeader>
               <CardTitle className="text-2xl">Giriş yap</CardTitle>
-              <CardDescription>Devam etmek için senaryo hesabınızı seçin.</CardDescription>
+              <CardDescription>Devam etmek için demo hesabınızı seçin.</CardDescription>
             </CardHeader>
             <CardContent>
               {loading ? (
-                <p role="status" className="text-sm text-muted-foreground">Oturum seçenekleri yükleniyor…</p>
+                <p role="status" className="text-sm text-muted-foreground">Giriş seçenekleri yükleniyor…</p>
               ) : demoOpen && accounts.length > 0 ? (
                 <form className="space-y-5" onSubmit={(event) => { void submit(event); }}>
                   <div className="space-y-2">
-                    <label htmlFor="scenario-account" className="text-sm font-semibold">Senaryo hesabı</label>
+                    <label htmlFor="scenario-account" className="text-sm font-semibold">Demo hesabı</label>
                     <select
                       id="scenario-account"
                       value={selectedAccount}
@@ -122,18 +116,18 @@ function LoginView({ onLogin }: { onLogin: (accountHandle: string, csrfToken: st
                         </option>
                       ))}
                     </select>
-                    <p className="text-[13px] leading-5 text-muted-foreground">Yalnız sentetik demo hesapları gösterilir. Şifre ve token istemciye yazılmaz.</p>
+                    <p className="text-[13px] leading-5 text-muted-foreground">Yalnızca örnek hesaplar gösterilir. Giriş bilgileriniz güvende tutulur.</p>
                   </div>
                   {error && <p role="alert" className="rounded-md border border-destructive bg-destructive-background px-3 py-2 text-sm text-destructive">{error}</p>}
-                  <Button type="submit" variant="accent" className="w-full" disabled={submitting || selectedAccount.length === 0 || preAuthCsrfToken.length === 0}>
+                  <Button type="submit" variant="accent" className="w-full" disabled={submitting || selectedAccount.length === 0}>
                     {submitting ? "Giriş yapılıyor…" : "Güvenli giriş yap"}
                   </Button>
                 </form>
               ) : demoOpen ? (
-                <p role="status" className="rounded-lg bg-secondary p-4 text-sm leading-6 text-muted-foreground">Bu veritabanında senaryo hesabı yok. Giriş açılmadan önce sentetik seed çalıştırılmalı.</p>
+                <p role="status" className="rounded-lg bg-secondary p-4 text-sm leading-6 text-muted-foreground">Demo hesapları henüz hazır değil. Daha sonra tekrar deneyin.</p>
               ) : (
                 <div className="space-y-4">
-                  <p role="status" className="rounded-lg bg-secondary p-4 text-sm leading-6 text-muted-foreground">Senaryo girişi bu ortamda kapalı. Hesap seçimi yalnız açık demo/dev ayarıyla kullanılabilir.</p>
+                  <p role="status" className="rounded-lg bg-secondary p-4 text-sm leading-6 text-muted-foreground">Giriş seçenekleri şu anda kullanılamıyor. Lütfen daha sonra tekrar deneyin.</p>
                   {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
                 </div>
               )}
@@ -159,7 +153,7 @@ function RoleShell({ user, onLogout }: { user: SessionUser; onLogout: () => Prom
     try {
       await onLogout();
     } catch {
-      setLogoutError("Çıkış isteği tamamlanamadı. Oturum bilgileri bu sayfadan temizlendi.");
+      setLogoutError("Oturumunuz açık kaldı. Bağlantınızı kontrol edip yeniden deneyin.");
     }
   }
 
@@ -190,11 +184,11 @@ function RoleShell({ user, onLogout }: { user: SessionUser; onLogout: () => Prom
         <Card className="mt-6 max-w-2xl">
           <CardHeader className="p-5 sm:p-7">
             <CardTitle>Başlangıç alanı</CardTitle>
-            <CardDescription>Bu sayfa, oturum ve role göre çerçeveyi gösterir. Modül içerikleri hazır olduğunda kendi sunucu politikaları üzerinden bağlanır.</CardDescription>
+            <CardDescription>Diğer işlemler yakında burada yer alacak.</CardDescription>
           </CardHeader>
           <CardContent className="hidden" />
         </Card>
-        {user.isSynthetic && <p className="mt-5 text-sm text-muted-foreground">Sentetik demo oturumu</p>}
+        {user.isSynthetic && <p className="mt-5 text-sm text-muted-foreground">Demo hesabıyla giriş yaptınız.</p>}
         {logoutError && <p role="status" className="mt-4 text-sm text-destructive">{logoutError}</p>}
       </main>
     </div>
@@ -221,16 +215,8 @@ export function App() {
     return () => { active = false; };
   }, []);
 
-  async function login(accountHandle: string, loginCsrfToken: string) {
-    const response = await fetch("/api/v1/auth/login", {
-      method: "POST",
-      credentials: "include",
-      cache: "no-store",
-      headers: { "content-type": "application/json", "x-csrf-token": loginCsrfToken },
-      body: JSON.stringify({ accountHandle }),
-    });
-    if (!response.ok) throw new Error(await readApiError(response));
-    const session = await response.json() as SessionResponse;
+  async function login(accountHandle: string) {
+    const session = await requestScenarioLogin(accountHandle);
     setUser(session.user);
     setCsrfToken(session.csrfToken);
     setView("authenticated");
@@ -238,19 +224,11 @@ export function App() {
   }
 
   async function logout() {
-    try {
-      await fetch("/api/v1/auth/logout", {
-        method: "POST",
-        credentials: "include",
-        cache: "no-store",
-        headers: { "x-csrf-token": csrfToken ?? "" },
-      });
-    } finally {
-      setUser(null);
-      setCsrfToken(null);
-      setView("anonymous");
-      window.history.replaceState(null, "", "/login");
-    }
+    await requestLogout(csrfToken ?? "");
+    setUser(null);
+    setCsrfToken(null);
+    setView("anonymous");
+    window.history.replaceState(null, "", "/login");
   }
 
   if (view === "checking") {

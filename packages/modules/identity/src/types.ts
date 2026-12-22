@@ -18,6 +18,7 @@ export type IdentityPrincipal = {
 export type ActorContext = {
   userId: string;
   roles: Role[];
+  /** Departments where this user has a commission assignment; student assignments do not grant commission scope. */
   assignedDepartmentIds: string[];
 };
 
@@ -47,7 +48,7 @@ export function toActorContext(identity: IdentityPrincipal): ActorContext {
     userId: identity.id,
     roles: [...new Set(identity.assignments.map((assignment) => assignment.role))],
     assignedDepartmentIds: [...new Set(identity.assignments.flatMap((assignment) =>
-      assignment.departmentId === null ? [] : [assignment.departmentId]))],
+      assignment.role === "commission" && assignment.departmentId !== null ? [assignment.departmentId] : []))],
   };
 }
 

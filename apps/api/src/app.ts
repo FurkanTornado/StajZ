@@ -101,6 +101,18 @@ export function buildApiApp(dependencies: ApiDependencies) {
       return;
     }
 
+    if (error.statusCode === 400) {
+      reply.code(400).type("application/json").send({
+        error: {
+          code: "INVALID_INPUT",
+          message: "İstek biçimi geçersiz.",
+          requestId: request.id,
+          retryable: false,
+        },
+      });
+      return;
+    }
+
     const statusCode = error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500
       ? error.statusCode
       : 500;
@@ -118,6 +130,17 @@ export function buildApiApp(dependencies: ApiDependencies) {
         message: internalError.message,
         requestId: request.id,
         retryable: internalError.retryable,
+      },
+    });
+  });
+
+  app.setNotFoundHandler((request, reply) => {
+    reply.code(404).type("application/json").send({
+      error: {
+        code: "NOT_FOUND",
+        message: "İstenen kaynak bulunamadı.",
+        requestId: request.id,
+        retryable: false,
       },
     });
   });

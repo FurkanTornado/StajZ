@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { authorizeField, authorizeRecord, requireRole } from "./policy.js";
-import type { ActorContext } from "./types.js";
+import { toActorContext } from "./types.js";
+import type { ActorContext, IdentityPrincipal } from "./types.js";
 
 const studentA: ActorContext = { userId: "synthetic-student-a", roles: ["student"], assignedDepartmentIds: ["synthetic-department-a"] };
 const studentB: ActorContext = { userId: "synthetic-student-b", roles: ["student"], assignedDepartmentIds: ["synthetic-department-b"] };
@@ -33,5 +34,28 @@ describe("server-side identity policy", () => {
     expect(requireRole(studentA, ["commission"])).toMatchObject({ allowed: false, statusCode: 403 });
     expect(authorizeField(studentA, "internalNote", { departmentId: "synthetic-department-a" })).toMatchObject({ allowed: false, statusCode: 403 });
     expect(authorizeField(commissionA, "internalNote", { departmentId: "synthetic-department-a" })).toEqual({ allowed: true });
+  });
+
+  it("uses only commission assignments for department-scoped authorization", () => {
+    const dualRoleIdentity: IdentityPrincipal = {
+      id: "synthetic-dual-role",
+      accountHandle: "dual-role",
+      displayName: "Sentetik çok rollü kullanıcı",
+      isSynthetic: true,
+      active: true,
+      assignments: [
+        { role: "student", departmentId: "synthetic-department-a", departmentCode: "SYN-A" },
+        { role: "commission", departmentId: "synthetic-department-b", departmentCode: "SYN-B" },
+      ],
+    };
+    const actor = toActorContext(dualRoleIdentity);
+    const recordInStudentDepartment = { ownerUserId: "another-student", departmentId: "synthetic-department-a" };
+    const recordInCommissionDepartment = { ownerUserId: "another-student", departmentId: "synthetic-department-b" };
+
+    expect(actor.assignedDepartmentIds).toEqual(["synthetic-department-b"]);
+    expect(authorizeRecord(actor, recordInStudentDepartment)).toMatchObject({ allowed: false, statusCode: 404 });
+    expect(authorizeField(actor, "internalNote", recordInStudentDepartment)).toMatchObject({ allowed: false, statusCode: 403 });
+    expect(authorizeRecord(actor, recordInCommissionDepartment)).toEqual({ allowed: true });
+    expect(authorizeField(actor, "internalNote", recordInCommissionDepartment)).toEqual({ allowed: true });
   });
 });

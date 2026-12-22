@@ -51,12 +51,12 @@ export const sessions = pgTable("sessions", {
 
 export const auditEvents = pgTable("audit_events", {
   id: uuid("id").primaryKey(),
-  actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "set null" }),
+  actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "restrict" }),
   actorRole: identityRole("actor_role").notNull(),
   action: varchar("action", { length: 100 }).notNull(),
   targetType: varchar("target_type", { length: 100 }).notNull(),
   targetId: varchar("target_id", { length: 200 }).notNull(),
-  departmentId: uuid("department_id").references(() => departments.id, { onDelete: "set null" }),
+  departmentId: uuid("department_id").references(() => departments.id, { onDelete: "restrict" }),
   requestId: varchar("request_id", { length: 128 }).notNull(),
   metadata: jsonb("metadata").notNull().default({}),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),

@@ -3,13 +3,13 @@ import { Pool } from "pg";
 import * as schema from "./schema.js";
 
 export function createDatabase(connectionString: string) {
-  const pool = new Pool({ connectionString, max: 8, application_name: "stajz-g06" });
+  const pool = new Pool({ connectionString, max: 8, application_name: "stajz" });
   return { pool, db: drizzle(pool, { schema }) };
 }
 
 export function assertOwnedDatabaseName(databaseName: string): void {
-  if (!databaseName.startsWith("stajz_g06_")) {
-    throw new Error("G06 veritabanı komutları yalnızca stajz_g06_ önekli veritabanında çalıştırılabilir.");
+  if (!databaseName.startsWith("stajz_")) {
+    throw new Error("Veritabanı komutları yalnızca stajz_ önekli veritabanında çalıştırılabilir.");
   }
 }
 
