@@ -314,4 +314,35 @@ describe("document adapter readers", () => {
     await expect(readDocument(goodDocx, { id: "crc-bad", type: "docx", version: 1 }))
       .rejects.toBeInstanceOf(DocumentReadError);
   });
+
+  it("splits table-layout PDF rows into separate label and value segments by column gap", async () => {
+    const tablePdf = buildSyntheticPdf({
+      pages: [
+        [
+          { text: "company.name", x: 40, y: 700 },
+          { text: "Ornek Firma", x: 250, y: 700 },
+          { text: "company.email", x: 40, y: 670 },
+          { text: "firma@example.test", x: 160, y: 670 },
+          { text: "company.phone", x: 320, y: 670 },
+          { text: "0200 000 00 00", x: 430, y: 670 },
+        ],
+      ],
+    });
+    const result = await readDocument(tablePdf, { id: "pdf-table", type: "pdf", version: 1 });
+    expect(result.preview.kind).toBe("pdf");
+    if (result.preview.kind === "pdf") {
+      const segments = result.preview.pages[0]?.segments ?? [];
+      expect(segments.map((segment) => segment.text)).toEqual([
+        "company.name",
+        "Ornek Firma",
+        "company.email",
+        "firma@example.test",
+        "company.phone",
+        "0200 000 00 00",
+      ]);
+      expect(segments[1]?.location.x).toBeCloseTo(250 / 600, 4);
+      expect(segments[3]?.location.x).toBeCloseTo(160 / 600, 4);
+      expect(segments[5]?.location.x).toBeCloseTo(430 / 600, 4);
+    }
+  });
 });

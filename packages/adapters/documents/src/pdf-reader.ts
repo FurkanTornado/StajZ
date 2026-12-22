@@ -19,6 +19,7 @@ interface PositionedSpan {
   readonly y0: number;
   readonly x1: number;
   readonly y1: number;
+  readonly height: number;
   readonly baseline: number;
 }
 
@@ -81,9 +82,30 @@ function groupSpansIntoLines(spans: readonly PositionedSpan[], page: number, pag
     let maxX = Number.NEGATIVE_INFINITY;
     let maxY = Number.NEGATIVE_INFINITY;
     let prevX1: number | undefined;
+    let prevHeight = 12;
+
+    const flushSegment = (): void => {
+      const text = sanitizePlainText(combined).trim();
+      if (text.length > 0) {
+        segments.push({
+          text,
+          location: toPageRegion(page, minX, minY, maxX, maxY, pageWidth, pageHeight),
+        });
+      }
+      combined = "";
+      minX = Number.POSITIVE_INFINITY;
+      minY = Number.POSITIVE_INFINITY;
+      maxX = Number.NEGATIVE_INFINITY;
+      maxY = Number.NEGATIVE_INFINITY;
+      prevX1 = undefined;
+    };
 
     for (const span of line) {
-      if (prevX1 !== undefined && span.x0 - prevX1 > 2 && !combined.endsWith(" ") && !span.text.startsWith(" ")) {
+      // Split distinct table columns into separate segments so adjacent labels and values keep their own regions.
+      const columnGapThreshold = Math.max(Math.max(prevHeight, span.height) * 1.2, 12);
+      if (prevX1 !== undefined && span.x0 - prevX1 > columnGapThreshold) {
+        flushSegment();
+      } else if (prevX1 !== undefined && span.x0 - prevX1 > 2 && !combined.endsWith(" ") && !span.text.startsWith(" ")) {
         combined += " ";
       }
       combined += span.text;
@@ -92,14 +114,10 @@ function groupSpansIntoLines(spans: readonly PositionedSpan[], page: number, pag
       maxX = Math.max(maxX, span.x1);
       maxY = Math.max(maxY, span.y1);
       prevX1 = Math.max(prevX1 ?? span.x1, span.x1);
+      prevHeight = span.height;
     }
 
-    const text = sanitizePlainText(combined).trim();
-    if (text.length === 0) continue;
-    segments.push({
-      text,
-      location: toPageRegion(page, minX, minY, maxX, maxY, pageWidth, pageHeight),
-    });
+    flushSegment();
   }
   return segments;
 }
@@ -178,6 +196,7 @@ export async function readPdf(
             y0: baseline - itemHeight,
             x1: x0 + itemWidth,
             y1: baseline,
+            height: itemHeight,
             baseline,
           });
         }

@@ -67,6 +67,7 @@ function aiFinding(
   location: FindingLocation,
   expected?: string,
   observed?: string,
+  pageCount?: number,
 ): Finding {
   return {
     id: `${document.id}:${document.version}:${ruleId}`,
@@ -79,7 +80,7 @@ function aiFinding(
     blocksSubmission: false,
     aiExecution: execution,
     explanation,
-    location: sanitizeLocationForDocument(location, document),
+    location: sanitizeLocationForDocument(location, document, pageCount),
     ...(expected === undefined ? {} : { expected }),
     ...(observed === undefined ? {} : { observed }),
   };
@@ -352,6 +353,7 @@ export function normalizeVisionFindings(
   document: DocumentReference,
   ruleVersion: string,
   execution: AiExecution,
+  pageCount?: number,
 ): Finding[] {
   const byRule = new Map<PRuleId, Finding>();
 
@@ -370,9 +372,10 @@ export function normalizeVisionFindings(
       normalizedStatus,
       execution,
       explanation,
-      sanitizeLocationForDocument(raw.location, document),
+      sanitizeLocationForDocument(raw.location, document, pageCount),
       raw.expected,
       raw.observed,
+      pageCount,
     );
     if (isFinding(candidate)) {
       byRule.set(ruleId, candidate);

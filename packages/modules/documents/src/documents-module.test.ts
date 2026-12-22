@@ -720,4 +720,389 @@ describe("layered document verification pipeline (mock)", () => {
     // Missing field with no location stays document-wide.
     expect(res.findings.find((f) => f.ruleId === "EK1-02")?.location).toEqual({ kind: "document" });
   });
+
+  it("attaches aiExecution, disables blocking, and requires human review when OCR or structured extraction drives a K rule", async () => {
+    const profiles = createMockAiTaskProfiles("1");
+    const blockingContext: RuleContext = {
+      ...referenceContext,
+      profile: {
+        ...referenceContext.profile,
+        submissionBlockingRuleIds: ["EK1-04", "EK1-05", "EK1-08"],
+      },
+    };
+
+    // OCR-sourced invalid student email on PNG must carry OCR aiExecution and not block submission.
+    const pngRes = await verifyDocument({
+      bytes: buildSyntheticPng(200, 300),
+      document: { id: "png-ocr-issue", type: "png", version: 1 },
+      ruleContext: blockingContext,
+      uploadedAt: "2026-07-09",
+      ai: {
+        ocr: createMockOcrPort({
+          segments: [
+            {
+              text: "student.email=ogrenci example.test",
+              location: { kind: "page_region", page: 1, x: 0.1, y: 0.2, width: 0.5, height: 0.05 },
+            },
+            {
+              text: "student.phone=0500 000 00 00",
+              location: { kind: "page_region", page: 1, x: 0.1, y: 0.26, width: 0.4, height: 0.05 },
+            },
+          ],
+        }),
+        extraction: createMockStructuredExtractionPort({
+          extraFields: [
+            {
+              name: "companyEmail",
+              value: "gecersiz-firma-eposta",
+              confidence: "certain",
+              source: { kind: "page_region", page: 1, x: 0.1, y: 0.4, width: 0.4, height: 0.05 },
+            },
+          ],
+        }),
+        vision: createMockVisionReviewPort(),
+        profiles,
+      },
+    });
+    const ek104 = pngRes.findings.find((f) => f.ruleId === "EK1-04");
+    expect(ek104?.status).toBe("issue");
+    expect(ek104?.sourceType).toBe("deterministic_rule");
+    expect(ek104?.blocksSubmission).toBe(false);
+    expect(ek104?.aiExecution?.taskProfileId).toBe(profiles.ocr.id);
+    expect(ek104?.aiExecution?.isMock).toBe(true);
+    expect(pngRes.entries.find((e) => e.finding.ruleId === "EK1-04")?.requiresHumanReview).toBe(true);
+
+    // StructuredExtractionPort-only invalid companyEmail must carry extraction aiExecution and not block submission.
+    const ek108 = pngRes.findings.find((f) => f.ruleId === "EK1-08");
+    expect(ek108?.status).toBe("issue");
+    expect(ek108?.sourceType).toBe("deterministic_rule");
+    expect(ek108?.blocksSubmission).toBe(false);
+    expect(ek108?.aiExecution?.taskProfileId).toBe(profiles.extraction.id);
+    expect(ek108?.aiExecution?.isMock).toBe(true);
+    expect(pngRes.entries.find((e) => e.finding.ruleId === "EK1-08")?.requiresHumanReview).toBe(true);
+    expect(pngRes.summary.blockingRuleIds).toEqual([]);
+
+    // Same invalid value read from BOTH document text and AI keeps document text authoritative (blocksSubmission: true, no aiExecution).
+    const docTextRes = await verifyDocument({
+      bytes: buildSyntheticDocx({
+        paragraphs: [
+          "student.email=ogrenci example.test",
+          "student.phone=0500 000 00 00",
+          "company.email=gecersiz-firma-eposta",
+        ],
+      }),
+      document: { id: "docx-doc-auth", type: "docx", version: 1 },
+      ruleContext: blockingContext,
+      uploadedAt: "2026-07-09",
+      ai: {
+        extraction: createMockStructuredExtractionPort({
+          extraFields: [
+            {
+              name: "companyEmail",
+              value: "gecersiz-firma-eposta",
+              confidence: "certain",
+              source: { kind: "document" },
+            },
+            {
+              name: "companyStampEmail",
+              value: "firma@example.test",
+              confidence: "certain",
+              source: { kind: "document" },
+            },
+          ],
+        }),
+        profiles,
+      },
+    });
+    const docEk104 = docTextRes.findings.find((f) => f.ruleId === "EK1-04");
+    expect(docEk104?.status).toBe("issue");
+    expect(docEk104?.sourceType).toBe("deterministic_rule");
+    expect(docEk104?.aiExecution).toBeUndefined();
+    expect(docEk104?.blocksSubmission).toBe(true);
+    expect(docTextRes.entries.find((e) => e.finding.ruleId === "EK1-04")?.requiresHumanReview).toBe(false);
+
+    // Stamp field from AI does not override or disarm a filled invalid document-text companyEmail.
+    const docEk108 = docTextRes.findings.find((f) => f.ruleId === "EK1-08");
+    expect(docEk108?.status).toBe("issue");
+    expect(docEk108?.aiExecution).toBeUndefined();
+    expect(docEk108?.blocksSubmission).toBe(true);
+    expect(docTextRes.summary.blockingRuleIds).toEqual(["EK1-04", "EK1-08"]);
+
+    // StructuredExtractionPort-only invalid companyEmail on DOCX also carries extraction aiExecution and does not block.
+    const docxAiOnly = await verifyDocument({
+      bytes: buildSyntheticDocx({ paragraphs: ["student.name=Deneme Öğrenci"] }),
+      document: { id: "docx-ai-only-email", type: "docx", version: 1 },
+      ruleContext: blockingContext,
+      uploadedAt: "2026-07-09",
+      ai: {
+        extraction: createMockStructuredExtractionPort({
+          extraFields: [
+            {
+              name: "companyEmail",
+              value: "gecersiz-firma-eposta",
+              confidence: "certain",
+              source: { kind: "document" },
+            },
+          ],
+        }),
+        profiles,
+      },
+    });
+    const aiOnlyEk108 = docxAiOnly.findings.find((f) => f.ruleId === "EK1-08");
+    expect(aiOnlyEk108?.status).toBe("issue");
+    expect(aiOnlyEk108?.sourceType).toBe("deterministic_rule");
+    expect(aiOnlyEk108?.blocksSubmission).toBe(false);
+    expect(aiOnlyEk108?.aiExecution?.taskProfileId).toBe(profiles.extraction.id);
+    expect(docxAiOnly.entries.find((e) => e.finding.ruleId === "EK1-08")?.requiresHumanReview).toBe(true);
+    expect(docxAiOnly.summary.blockingRuleIds).toEqual([]);
+  });
+
+  it("marks unrecognized or absent fields uncertain without blocking, while keeping empty labeled fields issue and preserving stamp exceptions", async () => {
+    const blockingContext: RuleContext = {
+      ...referenceContext,
+      profile: {
+        ...referenceContext.profile,
+        submissionBlockingRuleIds: ["EK1-01", "EK1-04", "EK1-05", "EK1-08", "EK1-12", "EK1-21", "EK1-26"],
+      },
+    };
+
+    const unrecognizedDocx = buildSyntheticDocx({
+      paragraphs: [
+        "E-posta adresi: ogrenci@example.test",
+        "Firmanın adı: Örnek Firma",
+        "Firma elektronik posta: firma@example.test",
+      ],
+    });
+    const unrecRes = await verifyDocument({
+      bytes: unrecognizedDocx,
+      document: { id: "docx-unrecognized", type: "docx", version: 1 },
+      ruleContext: blockingContext,
+      uploadedAt: "2026-07-09",
+      ai: defaultAi(),
+    });
+    for (const ruleId of ["EK1-04", "EK1-05", "EK1-08"]) {
+      const finding = unrecRes.findings.find((f) => f.ruleId === ruleId);
+      expect(finding?.status).toBe("uncertain");
+      expect(finding?.blocksSubmission).toBe(false);
+      expect(unrecRes.entries.find((e) => e.finding.ruleId === ruleId)?.requiresHumanReview).toBe(true);
+    }
+    expect(unrecRes.summary.blockingRuleIds).toEqual([]);
+
+    // Explicit empty labels still produce blocking issue, and stamp exception without main label stays valid.
+    const emptyAndStampDocx = buildSyntheticDocx({
+      paragraphs: [
+        "student.email=",
+        "student.phone=",
+        "company.name=",
+        "company.email=",
+        "company.stamp.email=firma@example.test",
+        "authority.stamp.name=Örnek Yetkili",
+        "company.stamp.activity_area=",
+      ],
+    });
+    const emptyRes = await verifyDocument({
+      bytes: emptyAndStampDocx,
+      document: { id: "docx-empty-and-stamp", type: "docx", version: 1 },
+      ruleContext: blockingContext,
+      uploadedAt: "2026-07-09",
+      ai: defaultAi(),
+    });
+    expect(emptyRes.findings.find((f) => f.ruleId === "EK1-04")?.status).toBe("issue");
+    expect(emptyRes.findings.find((f) => f.ruleId === "EK1-04")?.blocksSubmission).toBe(true);
+    expect(emptyRes.findings.find((f) => f.ruleId === "EK1-05")?.status).toBe("issue");
+    expect(emptyRes.findings.find((f) => f.ruleId === "EK1-05")?.blocksSubmission).toBe(true);
+    expect(emptyRes.findings.find((f) => f.ruleId === "EK1-08")?.status).toBe("pass");
+    expect(emptyRes.findings.find((f) => f.ruleId === "EK1-15")?.status).toBe("pass");
+    // Unrecognized activityArea label with blank stamp stays uncertain rather than issue.
+    expect(emptyRes.findings.find((f) => f.ruleId === "EK1-06")?.status).toBe("uncertain");
+    expect(emptyRes.summary.blockingRuleIds).toEqual(["EK1-04", "EK1-05"]);
+
+    // EK1-26 stays uncertain when a dependent date is absent even if dependentRuleInputStatus is not_applicable.
+    const ek26Res = await verifyDocument({
+      bytes: buildSyntheticDocx({ paragraphs: ["internship.days=Yaz stajı, 20 gün"] }),
+      document: { id: "docx-ek26-absent", type: "docx", version: 1 },
+      ruleContext: {
+        ...blockingContext,
+        profile: { ...blockingContext.profile, dependentRuleInputStatus: "not_applicable" },
+      },
+      uploadedAt: "2026-07-09",
+      ai: defaultAi(),
+    });
+    expect(ek26Res.findings.find((f) => f.ruleId === "EK1-26")?.status).toBe("uncertain");
+    expect(ek26Res.findings.find((f) => f.ruleId === "EK1-26")?.blocksSubmission).toBe(false);
+
+    // Partial EK1-04 (valid email, absent phone), empty company.email without stamp, EK1-18 extension with absent company.phone, and EK1-03 99-prefix with absent nationality.
+    const partialRes = await verifyDocument({
+      bytes: buildSyntheticDocx({
+        paragraphs: [
+          "student.email=ogrenci@example.test",
+          "company.email=",
+          "authority.phone=10116",
+          "student.national_id=99000000042",
+        ],
+      }),
+      document: { id: "docx-partial-absent", type: "docx", version: 1 },
+      ruleContext: blockingContext,
+      uploadedAt: "2026-07-09",
+      ai: defaultAi(),
+    });
+    expect(partialRes.findings.find((f) => f.ruleId === "EK1-04")?.status).toBe("uncertain");
+    expect(partialRes.findings.find((f) => f.ruleId === "EK1-04")?.blocksSubmission).toBe(false);
+    expect(partialRes.findings.find((f) => f.ruleId === "EK1-08")?.status).toBe("issue");
+    expect(partialRes.findings.find((f) => f.ruleId === "EK1-08")?.blocksSubmission).toBe(true);
+    expect(partialRes.findings.find((f) => f.ruleId === "EK1-18")?.status).toBe("uncertain");
+    expect(partialRes.findings.find((f) => f.ruleId === "EK1-03")?.status).toBe("uncertain");
+  });
+
+  it("extracts table-layout PDF fields without colons or equals, handles two-column rows, and never steals the next label", async () => {
+    const tablePdf = buildSyntheticPdf({
+      pages: [
+        [
+          { text: "company.name", x: 40, y: 740 },
+          { text: "Ornek Firma", x: 250, y: 740 },
+          // Two-column row: left label + value, right label + value
+          { text: "student.email", x: 40, y: 710 },
+          { text: "ogrenci@example.test", x: 140, y: 710 },
+          { text: "student.phone", x: 320, y: 710 },
+          { text: "0500 000 00 00", x: 420, y: 710 },
+          // Two-column row with empty left value cell followed by right label + value
+          { text: "company.email", x: 40, y: 680 },
+          { text: "company.phone", x: 320, y: 680 },
+          { text: "0200 000 00 00", x: 420, y: 680 },
+        ],
+      ],
+    });
+    const result = await verifyDocument({
+      bytes: tablePdf,
+      document: { id: "pdf-table-verify", type: "pdf", version: 1 },
+      ruleContext: {
+        ...referenceContext,
+        profile: {
+          ...referenceContext.profile,
+          submissionBlockingRuleIds: ["EK1-05", "EK1-08"],
+        },
+      },
+      uploadedAt: "2026-07-09",
+      ai: defaultAi(),
+    });
+
+    const ek105 = result.findings.find((f) => f.ruleId === "EK1-05");
+    expect(ek105?.status).toBe("pass");
+    expect(ek105?.observed).toBe("Ornek Firma");
+    expect(ek105?.location.kind).toBe("page_region");
+    if (ek105?.location.kind === "page_region") {
+      expect(ek105.location.x).toBeCloseTo(250 / 600, 3);
+    }
+
+    const ek104 = result.findings.find((f) => f.ruleId === "EK1-04");
+    expect(ek104?.status).toBe("pass");
+
+    const ek107 = result.findings.find((f) => f.ruleId === "EK1-07");
+    expect(ek107?.status).toBe("pass");
+    expect(ek107?.observed).toBe("0200 000 00 00");
+    if (ek107?.location.kind === "page_region") {
+      expect(ek107.location.x).toBeCloseTo(420 / 600, 3);
+    }
+
+    // Empty company.email cell must not capture "company.phone" as its value.
+    const ek108 = result.findings.find((f) => f.ruleId === "EK1-08");
+    expect(ek108?.status).toBe("issue");
+    expect(ek108?.observed).toBe("");
+    expect(ek108?.blocksSubmission).toBe(true);
+    expect(ek108?.aiExecution).toBeUndefined();
+    if (ek108?.location.kind === "page_region") {
+      expect(ek108.location.x).toBeCloseTo(40 / 600, 3);
+    }
+  });
+
+  it("places multi-page scanned PDF OCR segments on their own pages and falls back out-of-range pages to document-wide", async () => {
+    const profiles = createMockAiTaskProfiles("1");
+    const scannedTwoPagePdf = buildSyntheticPdf({ pages: [[], []] });
+    const result = await verifyDocument({
+      bytes: scannedTwoPagePdf,
+      document: { id: "pdf-scan-multi", type: "pdf", version: 1 },
+      ruleContext: {
+        ...referenceContext,
+        profile: { ...referenceContext.profile, submissionBlockingRuleIds: ["EK1-04", "EK1-05"] },
+      },
+      uploadedAt: "2026-07-09",
+      ai: {
+        ocr: createMockOcrPort({
+          segments: [
+            {
+              text: "student.email=ogrenci@example.test",
+              location: { kind: "page_region", page: 1, x: 0.1, y: 0.2, width: 0.4, height: 0.05 },
+            },
+            {
+              text: "company.name=Ornek Firma",
+              location: { kind: "page_region", page: 2, x: 0.1, y: 0.3, width: 0.4, height: 0.05 },
+            },
+            {
+              text: "student.phone=0500 000 00 00",
+              location: { kind: "page_region", page: 3, x: 0.1, y: 0.4, width: 0.4, height: 0.05 },
+            },
+          ],
+        }),
+        extraction: createMockStructuredExtractionPort(),
+        vision: createMockVisionReviewPort(),
+        profiles,
+      },
+    });
+
+    expect(result.preview?.kind).toBe("pdf");
+    if (result.preview !== null && result.preview.kind === "pdf") {
+      expect(result.preview.pageCount).toBe(2);
+      expect(result.preview.pages).toHaveLength(2);
+      expect(result.preview.pages[0]?.page).toBe(1);
+      expect(result.preview.pages[0]?.segments.map((s) => s.text)).toEqual(["student.email=ogrenci@example.test"]);
+      expect(result.preview.pages[1]?.page).toBe(2);
+      expect(result.preview.pages[1]?.segments.map((s) => s.text)).toEqual(["company.name=Ornek Firma"]);
+    }
+
+    // Out-of-range page 3 segment falls back to document-wide in extraction and findings.
+    expect(result.extraction?.status).toBe("success");
+    if (result.extraction !== null && result.extraction.status === "success") {
+      expect(result.extraction.segments[2]?.location).toEqual({ kind: "document" });
+    }
+    expect(result.findings.find((f) => f.ruleId === "EK1-05")?.location).toEqual({
+      kind: "page_region",
+      page: 2,
+      x: 0.1,
+      y: 0.3,
+      width: 0.4,
+      height: 0.05,
+    });
+    expect(result.findings.find((f) => f.ruleId === "EK1-04")?.status).toBe("pass");
+    expect(result.findings.find((f) => f.ruleId === "EK1-04")?.aiExecution?.taskProfileId).toBe(profiles.ocr.id);
+    expect(result.findings.find((f) => f.ruleId === "EK1-04")?.blocksSubmission).toBe(false);
+
+    // Verify a rule whose ONLY segment is out-of-range page 3 gets document-wide location.
+    const outOfRangeOnly = await verifyDocument({
+      bytes: scannedTwoPagePdf,
+      document: { id: "pdf-scan-oor", type: "pdf", version: 1 },
+      ruleContext: {
+        ...referenceContext,
+        profile: { ...referenceContext.profile, submissionBlockingRuleIds: ["EK1-05"] },
+      },
+      uploadedAt: "2026-07-09",
+      ai: {
+        ocr: createMockOcrPort({
+          segments: [
+            {
+              text: "company.name=",
+              location: { kind: "page_region", page: 3, x: 0.1, y: 0.4, width: 0.4, height: 0.05 },
+            },
+          ],
+        }),
+        extraction: createMockStructuredExtractionPort(),
+        vision: createMockVisionReviewPort(),
+        profiles,
+      },
+    });
+    const oorEk105 = outOfRangeOnly.findings.find((f) => f.ruleId === "EK1-05");
+    expect(oorEk105?.status).toBe("issue");
+    expect(oorEk105?.location).toEqual({ kind: "document" });
+    expect(oorEk105?.blocksSubmission).toBe(false);
+    expect(oorEk105?.aiExecution?.taskProfileId).toBe(profiles.ocr.id);
+  });
 });

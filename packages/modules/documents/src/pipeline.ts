@@ -23,7 +23,7 @@ import type {
   Finding,
   TextExtractionResult,
 } from "@stajz/contracts";
-import { evaluateRule, K_RULE_IDS, type RuleContext, type RuleValues } from "@stajz/rules";
+import { evaluateRule, K_RULE_IDS, type KRuleId, type RuleContext, type RuleValues } from "@stajz/rules";
 import {
   disabledAiExecution,
   evaluateMRule,
@@ -38,7 +38,9 @@ import {
   EXTRACTABLE_RULE_VALUE_KEYS,
   M_RULE_IDS,
   P_RULE_IDS,
+  type ExtractableFieldKey,
   type FieldConflict,
+  type FieldReadingSource,
 } from "./field-catalog.js";
 import {
   buildUntrustedPlainText,
@@ -131,6 +133,14 @@ function emptySummary(): VerificationSummary {
   };
 }
 
+function findingRequiresHumanReview(finding: Finding): boolean {
+  return (
+    finding.status === "uncertain" ||
+    finding.status === "technical_error" ||
+    (finding.status === "issue" && (finding.sourceType === "ai" || finding.aiExecution !== undefined))
+  );
+}
+
 function summarize(findings: readonly Finding[]): VerificationSummary {
   let passCount = 0;
   let issueCount = 0;
@@ -159,12 +169,7 @@ function summarize(findings: readonly Finding[]): VerificationSummary {
     }
   }
 
-  const requiresHumanReview = findings.some(
-    (finding) =>
-      finding.status === "uncertain" ||
-      finding.status === "technical_error" ||
-      (finding.sourceType === "ai" && finding.status === "issue"),
-  );
+  const requiresHumanReview = findings.some(findingRequiresHumanReview);
 
   return {
     passCount,
@@ -181,10 +186,7 @@ function summarize(findings: readonly Finding[]): VerificationSummary {
 function toEntries(findings: readonly Finding[]): VerifiedFinding[] {
   return findings.map((finding) => ({
     finding,
-    requiresHumanReview:
-      finding.status === "uncertain" ||
-      finding.status === "technical_error" ||
-      (finding.sourceType === "ai" && finding.status === "issue"),
+    requiresHumanReview: findingRequiresHumanReview(finding),
   }));
 }
 
@@ -222,6 +224,255 @@ function buildRuleValuesAndLocations(
     values: values as RuleValues,
     fieldLocations: fieldLocations as Partial<Record<keyof RuleValues, Finding["location"]>>,
   };
+}
+
+function isBlankValue(value: string | undefined): boolean {
+  if (value === undefined) return true;
+  return ["", "-", "—", "yok"].includes(value.trim().toLocaleLowerCase("tr-TR"));
+}
+
+function normalizeForSourceCompare(value: string): string {
+  return value.normalize("NFC").trim().replace(/\s+/g, " ");
+}
+
+const STAMP_FIELD_PAIRS: Readonly<Partial<Record<KRuleId, readonly [ExtractableFieldKey, ExtractableFieldKey]>>> = {
+  "EK1-05": ["companyName", "companyStampName"],
+  "EK1-06": ["activityArea", "companyStampActivityArea"],
+  "EK1-07": ["companyPhone", "companyStampPhone"],
+  "EK1-08": ["companyEmail", "companyStampEmail"],
+  "EK1-15": ["authorityName", "authorityStampName"],
+  "EK1-16": ["authorityTitle", "authorityStampTitle"],
+  "EK1-17": ["authorityEmail", "authorityStampEmail"],
+  "EK1-18": ["authorityPhone", "authorityStampPhone"],
+};
+
+const SINGLE_FIELD_RULES: Readonly<Partial<Record<KRuleId, ExtractableFieldKey>>> = {
+  "EK1-01": "studentNumber",
+  "EK1-02": "studentName",
+  "EK1-11": "abroadInternship",
+  "EK1-13": "saturdayWork",
+  "EK1-14": "paidInternship",
+};
+
+function effectiveFieldSource(
+  field: ExtractableFieldKey,
+  extraction: FieldExtractionResult,
+): FieldReadingSource | undefined {
+  const uncertainSrcs = extraction.uncertainSources.get(field);
+  if (uncertainSrcs?.has("ocr_text")) return "ocr_text";
+  if (uncertainSrcs?.has("structured_extraction")) return "structured_extraction";
+
+  const readings = extraction.readingsByField.get(field) ?? [];
+  if (readings.length === 0) return undefined;
+
+  const uniqueValues = new Set(readings.map((reading) => normalizeForSourceCompare(reading.value)));
+  const hasDocText = readings.some((reading) => reading.source === "document_text");
+  // When document text and AI agree on the exact value, document text stays authoritative.
+  if (uniqueValues.size <= 1 && hasDocText) return "document_text";
+  if (readings.some((reading) => reading.source === "ocr_text")) return "ocr_text";
+  if (readings.some((reading) => reading.source === "structured_extraction")) return "structured_extraction";
+  return hasDocText ? "document_text" : undefined;
+}
+
+function resolveMissingFieldsForRule(
+  ruleId: KRuleId,
+  baseFinding: Finding,
+  extraction: FieldExtractionResult,
+  values: RuleValues,
+  document: DocumentReference,
+  fieldLocations: Partial<Record<keyof RuleValues, Finding["location"]>>,
+  ruleContext: RuleContext,
+): (keyof RuleValues)[] {
+  const has = (field: ExtractableFieldKey): boolean => extraction.explicitFields.has(field);
+  const probe = (overrides: Partial<RuleValues>): Finding["status"] =>
+    evaluateRule(ruleId, { values: { ...values, ...overrides }, document, fieldLocations }, ruleContext).status;
+
+  // EK1-26 must report uncertain when a dependent field is absent, even if dependentRuleInputStatus is not_applicable.
+  if (ruleId === "EK1-26") {
+    const missingDeps = (["internshipStart", "internshipEnd", "saturdayWork"] as const).filter((field) => !has(field));
+    if (missingDeps.length > 0) return [...missingDeps];
+    if (
+      baseFinding.status === "issue" &&
+      !has("declaredInternshipDays") &&
+      probe({ declaredInternshipDays: `${ruleContext.profile.requiredInternshipWorkdays} gün` }) !== "issue"
+    ) {
+      return ["declaredInternshipDays"];
+    }
+    return [];
+  }
+
+  if (baseFinding.status !== "issue") return [];
+
+  const singleField = SINGLE_FIELD_RULES[ruleId];
+  if (singleField !== undefined) {
+    return has(singleField) ? [] : [singleField as keyof RuleValues];
+  }
+
+  const stampPair = STAMP_FIELD_PAIRS[ruleId];
+  if (stampPair !== undefined) {
+    const [mainField] = stampPair;
+    if (!has(mainField)) return [mainField as keyof RuleValues];
+    if (
+      ruleId === "EK1-18" &&
+      !has("companyPhone") &&
+      probe({ companyPhone: "0200 000 00 00" }) === "pass"
+    ) {
+      return ["companyPhone"];
+    }
+    return [];
+  }
+
+  if (ruleId === "EK1-03") {
+    if (!has("nationalId")) return ["nationalId"];
+    if (!has("nationality") && probe({ nationality: "Test" }) === "pass") return ["nationality"];
+    return [];
+  }
+
+  if (ruleId === "EK1-04") {
+    const missingEmail = !has("studentEmail");
+    const missingPhone = !has("studentPhone");
+    if (missingEmail && missingPhone) return ["studentEmail", "studentPhone"];
+    if (missingEmail && probe({ studentEmail: "test@example.test" }) === "pass") return ["studentEmail"];
+    if (missingPhone && probe({ studentPhone: "05000000000" }) === "pass") return ["studentPhone"];
+    return [];
+  }
+
+  if (ruleId === "EK1-12") {
+    const missingStart = !has("internshipStart");
+    const missingEnd = !has("internshipEnd");
+    if (missingStart && missingEnd) return ["internshipStart", "internshipEnd"];
+    if (missingStart && probe({ internshipStart: "01.01.2020" }) === "pass") return ["internshipStart"];
+    if (missingEnd && probe({ internshipEnd: "31.12.2099" }) === "pass") return ["internshipEnd"];
+    return [];
+  }
+
+  if (ruleId === "EK1-21") {
+    const missingApproval = !has("studentApprovalDate");
+    const missingStart = !has("internshipStart");
+    if (missingApproval && missingStart) return ["studentApprovalDate", "internshipStart"];
+    if (missingApproval && probe({ studentApprovalDate: "01.01.1900" }) !== "issue") return ["studentApprovalDate"];
+    if (missingStart && probe({ internshipStart: "31.12.2099" }) !== "issue") return ["internshipStart"];
+    return [];
+  }
+
+  return [];
+}
+
+function affectingFieldsForRule(
+  ruleId: KRuleId,
+  values: RuleValues,
+  extraction: FieldExtractionResult,
+  document: DocumentReference,
+  fieldLocations: Partial<Record<keyof RuleValues, Finding["location"]>>,
+  ruleContext: RuleContext,
+): ExtractableFieldKey[] {
+  const singleField = SINGLE_FIELD_RULES[ruleId];
+  if (singleField !== undefined) return [singleField];
+
+  const stampPair = STAMP_FIELD_PAIRS[ruleId];
+  if (stampPair !== undefined) {
+    const [mainField, stampField] = stampPair;
+    if (isBlankValue(values[mainField as keyof RuleValues] as string | undefined)) {
+      return [mainField, stampField];
+    }
+    if (
+      ruleId === "EK1-18" &&
+      /^(?:dahili\s*)?\d{1,6}$/iu.test((values.authorityPhone ?? "").trim())
+    ) {
+      const companyPhoneSource = effectiveFieldSource("companyPhone", extraction);
+      const companyPhoneAlonePasses =
+        companyPhoneSource === "document_text" &&
+        !extraction.uncertainFields.has("companyPhone") &&
+        evaluateRule(
+          "EK1-18",
+          { values: { ...values, companyStampPhone: "" }, document, fieldLocations },
+          ruleContext,
+        ).status === "pass";
+      return companyPhoneAlonePasses
+        ? ["authorityPhone", "companyPhone"]
+        : ["authorityPhone", "companyPhone", "companyStampPhone"];
+    }
+    return [mainField];
+  }
+
+  if (ruleId === "EK1-03") {
+    const match = values.nationalId?.trim().match(/^(\d{11})(?:\s*\/\s*([\p{L}. ]+))?$/u);
+    const digits = match?.[1];
+    const suffixNationality = match?.[2]?.replace(/[.\s]/g, "");
+    if (digits !== undefined && digits.startsWith("99") && isBlankValue(suffixNationality)) {
+      return ["nationalId", "nationality"];
+    }
+    return ["nationalId"];
+  }
+
+  if (ruleId === "EK1-04") return ["studentEmail", "studentPhone"];
+  if (ruleId === "EK1-12") return ["internshipStart", "internshipEnd"];
+  if (ruleId === "EK1-21") return ["studentApprovalDate", "internshipStart"];
+  if (ruleId === "EK1-26") {
+    const deps: ExtractableFieldKey[] = ["internshipStart", "internshipEnd", "saturdayWork"];
+    const depUncertain = deps.some((dep) => values.uncertainFields?.includes(dep as keyof RuleValues));
+    const daysReached = !depUncertain && evaluateRule(
+      "EK1-26",
+      { values: { ...values, declaredInternshipDays: "" }, document, fieldLocations },
+      ruleContext,
+    ).status === "issue";
+    return daysReached ? [...deps, "declaredInternshipDays"] : deps;
+  }
+
+  return [];
+}
+
+function evaluateKRuleWithGuards(
+  ruleId: KRuleId,
+  fieldExtraction: FieldExtractionResult,
+  values: RuleValues,
+  document: DocumentReference,
+  fieldLocations: Partial<Record<keyof RuleValues, Finding["location"]>>,
+  ruleContext: RuleContext,
+  ocrExecution: AiExecution | undefined,
+  extractionExecution: AiExecution | undefined,
+): Finding {
+  const baseFinding = evaluateRule(ruleId, { values, document, fieldLocations }, ruleContext);
+  const missingFields = resolveMissingFieldsForRule(
+    ruleId,
+    baseFinding,
+    fieldExtraction,
+    values,
+    document,
+    fieldLocations,
+    ruleContext,
+  );
+
+  let finding = baseFinding;
+  let finalValues = values;
+  if (missingFields.length > 0) {
+    const mergedUncertain = [...new Set([...(values.uncertainFields ?? []), ...missingFields])];
+    finalValues = { ...values, uncertainFields: mergedUncertain };
+    const missingFinding = evaluateRule(ruleId, { values: finalValues, document, fieldLocations }, ruleContext);
+    finding = {
+      ...missingFinding,
+      blocksSubmission: false,
+      explanation: "İlgili alan belgede bulunamadı; insan incelemesine yönlendirildi.",
+    };
+  }
+
+  const affecting = affectingFieldsForRule(ruleId, finalValues, fieldExtraction, document, fieldLocations, ruleContext);
+  const sources = affecting.map((field) => effectiveFieldSource(field, fieldExtraction));
+  const aiExecution = sources.includes("ocr_text")
+    ? ocrExecution
+    : sources.includes("structured_extraction")
+      ? extractionExecution
+      : undefined;
+
+  if (aiExecution !== undefined) {
+    return {
+      ...finding,
+      // AI-sourced K rule values keep deterministic_rule sourceType but must not block submission.
+      blocksSubmission: false,
+      aiExecution,
+    };
+  }
+  return finding;
 }
 
 function allActiveRuleIds(): readonly string[] {
@@ -276,8 +527,15 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
 
   const aiDisabled = input.ai?.disabled === true;
   let preview: SafePreviewContent = readResult.preview;
+  const pageCount = preview.kind === "pdf"
+    ? preview.pageCount
+    : preview.kind === "image"
+      ? 1
+      : undefined;
   let textExtraction: TextExtractionResult = readResult.extraction;
   let ocrSourceOverride: "ocr_text" | undefined;
+  let ocrExecution: AiExecution | undefined;
+  const unplacedOcrSegments: { text: string; location: Finding["location"] }[] = [];
 
   // Step 2: Run OCR only when a PDF has no embedded text or the file is an image.
   if (readResult.needsOcr) {
@@ -322,8 +580,9 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
           retryable: false,
         });
       }
-      textExtraction = ocrResult;
+      ocrExecution = ocrResult.execution;
       if (ocrResult.status === "uncertain") {
+        textExtraction = ocrResult;
         // Blurry/unreadable OCR must produce uncertain findings, never issue.
         const findings = allActiveRuleIds().map((ruleId) =>
           assertValidFinding({
@@ -355,23 +614,40 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
       }
 
       const sanitizedSegments = ocrResult.segments.map((segment) => {
-        const loc = sanitizeLocationForDocument(segment.location, document);
+        const loc = sanitizeLocationForDocument(segment.location, document, pageCount);
         return { text: segment.text, location: loc };
       });
+      textExtraction = {
+        ...ocrResult,
+        segments: sanitizedSegments,
+      };
+
       if (preview.kind === "pdf") {
+        const segmentsByPage = new Map<number, { text: string; location: Extract<Finding["location"], { kind: "page_region" }> }[]>();
+        for (let pageNumber = 1; pageNumber <= preview.pageCount; pageNumber += 1) {
+          segmentsByPage.set(pageNumber, []);
+        }
+        for (const segment of sanitizedSegments) {
+          if (segment.location.kind === "page_region" && segment.location.page >= 1 && segment.location.page <= preview.pageCount) {
+            segmentsByPage.get(segment.location.page)?.push({
+              text: segment.text,
+              location: segment.location,
+            });
+          } else {
+            unplacedOcrSegments.push({ text: segment.text, location: { kind: "document" } });
+          }
+        }
         preview = {
           kind: "pdf",
           pageCount: preview.pageCount,
           hasEmbeddedText: false,
-          pages: [
-            {
-              page: 1,
-              segments: sanitizedSegments
-                .filter((segment): segment is { text: string; location: Extract<Finding["location"], { kind: "page_region" }> } =>
-                  segment.location.kind === "page_region",
-                ),
-            },
-          ],
+          pages: Array.from({ length: preview.pageCount }, (_, idx) => {
+            const page = idx + 1;
+            return {
+              page,
+              segments: segmentsByPage.get(page) ?? [],
+            };
+          }),
         };
       } else if (preview.kind === "image") {
         preview = {
@@ -411,6 +687,7 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
     document,
     readResult.uncertainCells,
     ocrSourceOverride,
+    unplacedOcrSegments,
   );
 
   // Step 4: Optional/mock structured extraction port for M rules and cross-checking.
@@ -437,7 +714,7 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
     extractionErrorReason = "Yapı çıkarım portu gerekli yeteneği desteklemiyor.";
   } else {
     try {
-      const untrustedText = buildUntrustedPlainText(preview);
+      const untrustedText = buildUntrustedPlainText(preview, unplacedOcrSegments);
       const aiResult = await extractionPort.extract(
         { text: untrustedText, schemaId: "ek1-v1" },
         extractionProfile,
@@ -451,7 +728,7 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
       }
       extractionExecution = aiResult.execution;
       extractionStatus = aiResult.status;
-      fieldExtraction = mergeStructuredExtraction(fieldExtraction, aiResult, document);
+      fieldExtraction = mergeStructuredExtraction(fieldExtraction, aiResult, document, pageCount);
     } catch (error) {
       extractionErrorReason = error instanceof AiPortError
         ? error.error.message
@@ -506,7 +783,16 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
   // Step 6: Deterministic K rules ALWAYS run even if AI is disabled or fails.
   const { values, fieldLocations } = buildRuleValuesAndLocations(fieldExtraction, input.uploadedAt);
   const kFindings: Finding[] = K_RULE_IDS.map((ruleId) => {
-    const finding = evaluateRule(ruleId, { values, document, fieldLocations }, ruleContext);
+    const finding = evaluateKRuleWithGuards(
+      ruleId,
+      fieldExtraction,
+      values,
+      document,
+      fieldLocations,
+      ruleContext,
+      ocrExecution,
+      extractionExecution,
+    );
     return assertValidFinding(finding);
   });
 
@@ -560,6 +846,7 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
           document,
           ruleVersion,
           visionResult.execution,
+          pageCount,
         );
       } catch (error) {
         pFindings = evaluatePRulesTechnicalError(
