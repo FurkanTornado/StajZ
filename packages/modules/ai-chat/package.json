@@ -1,0 +1,14 @@
+{
+  "name": "@stajz/ai-chat",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@stajz/ai-core": "workspace:*",
+    "@stajz/contracts": "workspace:*",
+    "@stajz/identity": "workspace:*"
+  }
+}

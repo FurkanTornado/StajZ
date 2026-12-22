@@ -1,6 +1,8 @@
 import "dotenv/config";
+import { fileURLToPath } from "node:url";
 import { createDatabase, assertOwnedDatabase } from "./database.js";
 import { departments, institutions, roleAssignments, users } from "./schema.js";
+import { readMigrationFiles } from "./migration-runner.js";
 import { assertSeedAllowed } from "./seed-guard.js";
 
 assertSeedAllowed(process.env.NODE_ENV);
@@ -37,6 +39,11 @@ try {
       { id: "00000000-0000-4000-8000-000000000635", userId: "00000000-0000-4000-8000-000000000625", role: "admin", departmentId: null },
     ]).onConflictDoNothing();
   });
+  const seedDirectory = fileURLToPath(new URL("../seeds/", import.meta.url));
+  for (const seed of await readMigrationFiles(seedDirectory)) {
+    await pool.query(seed.sql);
+    process.stdout.write(`${databaseName}: ${seed.name} hazırlandı.\n`);
+  }
   process.stdout.write(`${databaseName}: sentetik hesaplar hazırlandı (5 hesap, 2 bölüm).\n`);
 } finally {
   await pool.end();

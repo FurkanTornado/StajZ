@@ -9,6 +9,6 @@ describe("user-facing screen copy", () => {
     expect(source).not.toContain("sunucuda doğrulanır");
     expect(source).not.toContain("sentetik seed çalıştırılmalı");
     expect(source).toContain("Demo hesapları henüz hazır değil. Daha sonra tekrar deneyin.");
-    expect(source).toContain("Diğer işlemler yakında burada yer alacak.");
+    expect(source).toContain("Sayfa bulunamadı");
   });
 });

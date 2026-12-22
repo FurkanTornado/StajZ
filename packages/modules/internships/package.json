@@ -1,0 +1,13 @@
+{
+  "name": "@stajz/internships",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@stajz/contracts": "workspace:*",
+    "@stajz/identity": "workspace:*"
+  }
+}

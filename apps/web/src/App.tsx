@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, MouseEvent, ReactNode } from "react";
 import type { Role, ScenarioAccount, SessionResponse, SessionUser } from "@stajz/contracts";
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@stajz/ui";
+import { featureRoutes } from "./features/index.js";
+import { canOpen, findRoute, usePathname } from "./routing.js";
 import { requestLogout, requestScenarioLogin } from "./session-client.js";
 
 type ViewState = "checking" | "anonymous" | "authenticated";
@@ -139,14 +141,21 @@ function LoginView({ onLogin }: { onLogin: (accountHandle: string) => Promise<vo
   );
 }
 
-function RoleShell({ user, onLogout }: { user: SessionUser; onLogout: () => Promise<void> }) {
-  const activeRole = user.roles.includes("student")
-    ? "student"
-    : user.roles.includes("commission")
-      ? "commission"
-      : "admin";
-  const copy = roleCopy(activeRole);
+type ShellProps = {
+  user: SessionUser | null;
+  pathname: string;
+  navigate: (path: string) => void;
+  onLogout: () => Promise<void>;
+  children: ReactNode;
+};
+
+function Shell({ user, pathname, navigate, onLogout, children }: ShellProps) {
   const [logoutError, setLogoutError] = useState("");
+  const links = [
+    { path: "/", label: user === null ? "Giriş" : "Ana sayfa" },
+    ...featureRoutes.flatMap((route) =>
+      route.navLabel !== undefined && route.path !== "/" && canOpen(route, user) ? [{ path: route.path, label: route.navLabel }] : []),
+  ];
 
   async function logout() {
     setLogoutError("");
@@ -159,39 +168,76 @@ function RoleShell({ user, onLogout }: { user: SessionUser; onLogout: () => Prom
 
   return (
     <div className="min-h-svh bg-background">
+      <a href="#icerik" className="sr-only focus:not-sr-only focus:block focus:p-3">İçeriğe geç</a>
       <header className="bg-primary text-primary-foreground">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-8">
           <div className="flex min-w-0 items-center justify-between gap-4">
-            <a href="/" className="shrink-0 text-xl font-bold tracking-tight focus-visible:rounded-sm focus-visible:outline-accent">StajZ</a>
-            <a href="/" aria-current="page" className="min-h-11 rounded-md px-3 py-3 text-sm font-semibold text-white focus-visible:outline-accent">Ana sayfa</a>
+            <a href="/" onClick={(event) => followLink(event, "/", navigate)} className="shrink-0 text-xl font-bold tracking-tight focus-visible:rounded-sm focus-visible:outline-accent">StajZ</a>
+            <nav aria-label="Ana menü" className="flex flex-wrap">
+              {links.map((link) => (
+                <a
+                  key={link.path}
+                  href={link.path}
+                  aria-current={pathname === link.path ? "page" : undefined}
+                  onClick={(event) => followLink(event, link.path, navigate)}
+                  className="min-h-11 rounded-md px-3 py-3 text-sm font-semibold text-white/80 aria-[current=page]:text-white aria-[current=page]:underline aria-[current=page]:underline-offset-8 focus-visible:outline-accent"
+                >
+                  {link.label}
+                </a>
+              ))}
+            </nav>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-3 sm:border-0 sm:pt-0">
-            <div className="min-w-0">
-                  <p className="text-[13px] text-white/70">{roleLabel(activeRole)}</p>
-              <p className="max-w-[14rem] truncate text-sm font-semibold" title={user.displayName}>{user.displayName}</p>
-            </div>
-            <Button variant="outline" className="border-white/30 bg-transparent text-white hover:bg-white/10" onClick={() => { void logout(); }}>Çıkış yap</Button>
+            {user !== null && (
+              <>
+                <div className="min-w-0">
+                  <p className="text-[13px] text-white/70">{roleLabel(activeRoleOf(user))}</p>
+                  <p className="max-w-[14rem] truncate text-sm font-semibold" title={user.displayName}>{user.displayName}</p>
+                </div>
+                <Button variant="outline" className="border-white/30 bg-transparent text-white hover:bg-white/10" onClick={() => { void logout(); }}>Çıkış yap</Button>
+              </>
+            )}
           </div>
         </div>
       </header>
 
-      <main className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-8 sm:py-12">
-        <section className="rounded-2xl bg-primary px-5 py-8 text-primary-foreground sm:px-10 sm:py-12" aria-labelledby="home-title">
-          <p className="text-sm font-semibold text-accent">{roleLabel(activeRole)} alanı</p>
-          <h1 id="home-title" className="mt-3 max-w-3xl text-3xl font-semibold tracking-tight sm:text-5xl">{copy.heading}</h1>
-          <p className="mt-4 max-w-2xl text-base leading-7 text-white/80">{copy.detail}</p>
-        </section>
-        <Card className="mt-6 max-w-2xl">
-          <CardHeader className="p-5 sm:p-7">
-            <CardTitle>Başlangıç alanı</CardTitle>
-            <CardDescription>Diğer işlemler yakında burada yer alacak.</CardDescription>
-          </CardHeader>
-          <CardContent className="hidden" />
-        </Card>
-        {user.isSynthetic && <p className="mt-5 text-sm text-muted-foreground">Demo hesabıyla giriş yaptınız.</p>}
-        {logoutError && <p role="status" className="mt-4 text-sm text-destructive">{logoutError}</p>}
+      <main id="icerik" className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-8 sm:py-12">
+        {logoutError && <p role="alert" className="mb-4 text-sm text-destructive">{logoutError}</p>}
+        {children}
+        {user?.isSynthetic === true && <p className="mt-5 text-sm text-muted-foreground">Demo hesabıyla giriş yaptınız.</p>}
       </main>
     </div>
+  );
+}
+
+function activeRoleOf(user: SessionUser): Role {
+  if (user.roles.includes("student")) return "student";
+  return user.roles.includes("commission") ? "commission" : "admin";
+}
+
+function followLink(event: MouseEvent<HTMLAnchorElement>, path: string, navigate: (path: string) => void) {
+  if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  navigate(path);
+}
+
+function RoleHome({ role }: { role: Role }) {
+  const copy = roleCopy(role);
+  return (
+    <section className="rounded-2xl bg-primary px-5 py-8 text-primary-foreground sm:px-10 sm:py-12" aria-labelledby="home-title">
+      <p className="text-sm font-semibold text-accent">{roleLabel(role)} alanı</p>
+      <h1 id="home-title" className="mt-3 max-w-3xl text-3xl font-semibold tracking-tight sm:text-5xl">{copy.heading}</h1>
+      <p className="mt-4 max-w-2xl text-base leading-7 text-white/80">{copy.detail}</p>
+    </section>
+  );
+}
+
+function PageNotFound() {
+  return (
+    <section aria-labelledby="missing-title">
+      <h1 id="missing-title" className="text-2xl font-semibold">Sayfa bulunamadı</h1>
+      <p className="mt-2 text-muted-foreground">Adres yanlış olabilir veya bu sayfa hesabınıza kapalıdır.</p>
+    </section>
   );
 }
 
@@ -199,6 +245,7 @@ export function App() {
   const [view, setView] = useState<ViewState>("checking");
   const [user, setUser] = useState<SessionUser | null>(null);
   const [csrfToken, setCsrfToken] = useState<string | null>(null);
+  const [pathname, navigate] = usePathname();
 
   useEffect(() => {
     let active = true;
@@ -220,7 +267,7 @@ export function App() {
     setUser(session.user);
     setCsrfToken(session.csrfToken);
     setView("authenticated");
-    window.history.replaceState(null, "", "/");
+    if (window.location.pathname === "/login") navigate("/");
   }
 
   async function logout() {
@@ -228,12 +275,23 @@ export function App() {
     setUser(null);
     setCsrfToken(null);
     setView("anonymous");
-    window.history.replaceState(null, "", "/login");
+    navigate("/login");
   }
 
   if (view === "checking") {
     return <main className="flex min-h-svh items-center justify-center bg-background px-4"><p role="status" className="text-sm text-muted-foreground">Oturum doğrulanıyor…</p></main>;
   }
-  if (view === "authenticated" && user !== null) return <RoleShell user={user} onLogout={logout} />;
-  return <LoginView onLogin={login} />;
+  const match = findRoute(featureRoutes, pathname, user);
+  if (user === null && match === null) return <LoginView onLogin={login} />;
+
+  // Kullanıcı değişince sayfa durumu sıfırlanır; önceki hesabın verisi ekranda kalmaz.
+  return (
+    <Shell key={user?.id ?? "anonymous"} user={user} pathname={pathname} navigate={navigate} onLogout={logout}>
+      {match !== null
+        ? match.route.render({ user, csrfToken, params: match.params, navigate })
+        : user !== null && (pathname === "/" || pathname === "/login")
+          ? <RoleHome role={activeRoleOf(user)} />
+          : <PageNotFound />}
+    </Shell>
+  );
 }

@@ -29,12 +29,24 @@ importers:
       '@sinclair/typebox':
         specifier: 0.34.41
         version: 0.34.41
+      '@stajz/ai-chat':
+        specifier: workspace:*
+        version: link:../../packages/modules/ai-chat
+      '@stajz/ai-core':
+        specifier: workspace:*
+        version: link:../../packages/ai-core
       '@stajz/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
       '@stajz/identity':
         specifier: workspace:*
         version: link:../../packages/modules/identity
+      '@stajz/internships':
+        specifier: workspace:*
+        version: link:../../packages/modules/internships
+      '@stajz/knowledge':
+        specifier: workspace:*
+        version: link:../../packages/modules/knowledge
       '@stajz/postgres':
         specifier: workspace:*
         version: link:../../packages/adapters/postgres
@@ -45,6 +57,9 @@ importers:
         specifier: 5.12.10
         version: 5.12.10
     devDependencies:
+      '@stajz/testkit':
+        specifier: workspace:*
+        version: link:../../packages/testkit
       tsx:
         specifier: 4.20.6
         version: 4.20.6
@@ -103,9 +118,24 @@ importers:
 
   packages/adapters/postgres:
     dependencies:
+      '@stajz/ai-chat':
+        specifier: workspace:*
+        version: link:../../modules/ai-chat
+      '@stajz/ai-core':
+        specifier: workspace:*
+        version: link:../../ai-core
+      '@stajz/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
       '@stajz/identity':
         specifier: workspace:*
         version: link:../../modules/identity
+      '@stajz/internships':
+        specifier: workspace:*
+        version: link:../../modules/internships
+      '@stajz/knowledge':
+        specifier: workspace:*
+        version: link:../../modules/knowledge
       dotenv:
         specifier: 16.6.1
         version: 16.6.1
@@ -141,6 +171,18 @@ importers:
         specifier: 0.34.41
         version: 0.34.41
 
+  packages/modules/ai-chat:
+    dependencies:
+      '@stajz/ai-core':
+        specifier: workspace:*
+        version: link:../../ai-core
+      '@stajz/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@stajz/identity':
+        specifier: workspace:*
+        version: link:../identity
+
   packages/modules/documents:
     dependencies:
       '@stajz/adapter-documents':
@@ -161,6 +203,24 @@ importers:
       '@stajz/contracts':
         specifier: workspace:*
         version: link:../../contracts
+
+  packages/modules/internships:
+    dependencies:
+      '@stajz/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@stajz/identity':
+        specifier: workspace:*
+        version: link:../identity
+
+  packages/modules/knowledge:
+    dependencies:
+      '@stajz/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
+      '@stajz/identity':
+        specifier: workspace:*
+        version: link:../identity
 
   packages/modules/rules:
     dependencies:
