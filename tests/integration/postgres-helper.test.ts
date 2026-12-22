@@ -5,7 +5,7 @@ const runLocalPgSmoke = process.env.STAJZ_TEST_PG === "1";
 
 describe("local PostgreSQL TestDatabaseHelper smoke (opt-in via STAJZ_TEST_PG=1)", () => {
   it.skipIf(!runLocalPgSmoke)(
-    "creates and drops only its own stajz_g05_ database",
+    "creates and drops only its own stajz_test_ database",
     async () => {
       const port = process.env.STAJZ_POSTGRES_PORT === undefined
         ? undefined
@@ -20,7 +20,7 @@ describe("local PostgreSQL TestDatabaseHelper smoke (opt-in via STAJZ_TEST_PG=1)
       try {
         const result = await db.query("SELECT current_database();");
         expect(result.stdout.trim()).toBe(db.name);
-        expect(db.name.startsWith("stajz_g05_")).toBe(true);
+        expect(db.name.startsWith("stajz_test_")).toBe(true);
       } finally {
         await helper.dropAllCreated();
       }

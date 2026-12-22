@@ -370,7 +370,7 @@ describe("mock infrastructure without network or real-time waiting", () => {
     expect(await deferred.promise).toBe("ok");
   });
 
-  it("guards TestDatabaseHelper so only self-created stajz_g05_ databases can be queried or dropped", async () => {
+  it("guards TestDatabaseHelper so only self-created stajz_test_ databases can be queried or dropped", async () => {
     const calls: { command: DatabaseCliCommand; args: readonly string[] }[] = [];
     let failNextCreate = false;
     const fakeRunner: DatabaseCommandRunner = {
@@ -390,18 +390,18 @@ describe("mock infrastructure without network or real-time waiting", () => {
     await expect(helper.create("bad;drop")).rejects.toBeInstanceOf(TestDatabaseGuardError);
     await expect(helper.create("a".repeat(55))).rejects.toBeInstanceOf(TestDatabaseGuardError);
     await expect(helper.drop("postgres")).rejects.toBeInstanceOf(TestDatabaseGuardError);
-    await expect(helper.drop("stajz_g05_not_mine")).rejects.toBeInstanceOf(TestDatabaseGuardError);
+    await expect(helper.drop("stajz_test_not_mine")).rejects.toBeInstanceOf(TestDatabaseGuardError);
     expect(calls).toHaveLength(0);
 
     failNextCreate = true;
     await expect(helper.create("preexisting")).rejects.toThrow("already exists");
     expect(helper.getCreatedDatabases()).toEqual([]);
-    await expect(helper.drop("stajz_g05_preexisting")).rejects.toBeInstanceOf(TestDatabaseGuardError);
+    await expect(helper.drop("stajz_test_preexisting")).rejects.toBeInstanceOf(TestDatabaseGuardError);
 
     failNextCreate = false;
     const db = await helper.create("unit_one");
-    expect(db.name).toBe("stajz_g05_unit_one");
-    expect(helper.getCreatedDatabases()).toEqual(["stajz_g05_unit_one"]);
+    expect(db.name).toBe("stajz_test_unit_one");
+    expect(helper.getCreatedDatabases()).toEqual(["stajz_test_unit_one"]);
     await expect(helper.create("unit_one")).rejects.toBeInstanceOf(TestDatabaseGuardError);
 
     await db.query("SELECT 1");

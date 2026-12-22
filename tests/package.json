@@ -1,0 +1,12 @@
+{
+  "name": "@stajz/tests",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@stajz/testkit": "workspace:*"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1"
+  }
+}

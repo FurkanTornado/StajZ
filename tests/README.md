@@ -7,7 +7,7 @@ This folder defines the integration, security, and end-to-end test structure wit
 - `scenarios/ac-scenarios.ts`: Canonical catalog of all 17 acceptance scenarios (`AC-01-S1`–`AC-10-S1`) and the phases that activate them.
 - `integration/ac-scenarios.test.ts`: 14 integration-layer scenarios, visibly skipped until activated.
 - `security/security-scenarios.test.ts`: 3 security-isolation scenarios (`AC-05-S2`, `AC-06-S1`, `AC-06-S2`), visibly skipped until activated.
-- `integration/postgres-helper.test.ts`: Opt-in smoke test for `TestDatabaseHelper` against a local PostgreSQL instance (`STAJZ_TEST_PG=1`). Only creates and drops a database prefixed with `stajz_g05_`.
+- `integration/postgres-helper.test.ts`: Opt-in smoke test for `TestDatabaseHelper` against a local PostgreSQL instance (`STAJZ_TEST_PG=1`). Only creates and drops a database prefixed with `stajz_test_`.
 - `e2e/ac-scenarios.spec.ts`: 13 browser-facing scenarios for Playwright (`desktop-chromium` and `mobile-390-chromium`), visibly skipped until UI/API phases land.
 - `playwright.config.ts`: Playwright configuration scaffold (`STAJZ_WEB_URL` defaults to `http://127.0.0.1:5173`).
 - `fixtures/synthetic/`: Placeholder directory pointing to canonical synthetic fixtures in `@stajz/testkit`.

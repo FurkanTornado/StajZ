@@ -57,7 +57,7 @@ postgresSuite("identity policy with PostgreSQL", () => {
 
     try {
       const dbName = await pool.query<{ name: string }>("SELECT current_database() AS name");
-      expect(dbName.rows[0]?.name.startsWith("stajz_g06_")).toBe(true);
+      expect(dbName.rows[0]?.name.startsWith("stajz_test_")).toBe(true);
       const accounts = await app.inject({ method: "GET", url: "/api/v1/auth/scenario-accounts" });
       expect(accounts.statusCode).toBe(200);
       expect(accounts.json().items.map((item: { accountHandle: string }) => item.accountHandle).sort()).toEqual(expect.arrayContaining([

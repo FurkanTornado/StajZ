@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:postgres": "vitest run apps/api/src/app.postgres.test.ts",
+    "test:e2e": "pnpm --filter @stajz/tests exec playwright test -c playwright.config.ts",
     "build:web": "pnpm --filter @stajz/web build",
     "dev:api": "pnpm --filter @stajz/api dev",
     "dev:web": "pnpm --filter @stajz/web dev",

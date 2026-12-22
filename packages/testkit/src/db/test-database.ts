@@ -3,8 +3,8 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
-export const TEST_DB_PREFIX = "stajz_g05_";
-const VALID_DB_NAME_PATTERN = /^stajz_g05_[a-z0-9_]{1,48}$/;
+export const TEST_DB_PREFIX = "stajz_test_";
+const VALID_DB_NAME_PATTERN = /^stajz_test_[a-z0-9_]{1,48}$/;
 
 export class TestDatabaseGuardError extends Error {
   constructor(message: string) {
@@ -77,7 +77,7 @@ function connectionArgs(options: { readonly host?: string; readonly port?: numbe
 }
 
 /**
- * Creates isolated PostgreSQL test databases prefixed with `stajz_g05_` and
+ * Creates isolated PostgreSQL test databases prefixed with `stajz_test_` and
  * refuses to drop any database not created by the same helper instance.
  */
 export class TestDatabaseHelper {
