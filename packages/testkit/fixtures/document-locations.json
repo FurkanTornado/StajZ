@@ -1,0 +1,30 @@
+{
+  "docx": {
+    "file": "documents/synthetic-contract.docx",
+    "document": { "id": "synthetic-docx", "type": "docx", "version": 1 },
+    "findings": [
+      {
+        "field": "student.email",
+        "location": { "kind": "docx_paragraph", "paragraphIndex": 0, "textRange": { "start": 14, "end": 34 } }
+      },
+      {
+        "field": "student.phone",
+        "location": { "kind": "docx_paragraph", "paragraphIndex": 1, "textRange": { "start": 14, "end": 28 } }
+      },
+      {
+        "field": "company.name",
+        "location": { "kind": "docx_table_cell", "tableIndex": 0, "rowIndex": 0, "cellIndex": 0 }
+      }
+    ]
+  },
+  "xlsx": {
+    "file": "documents/synthetic-contract.xlsx",
+    "document": { "id": "synthetic-xlsx", "type": "xlsx", "version": 1 },
+    "findings": [
+      {
+        "field": "student.email",
+        "location": { "kind": "xlsx_cell", "sheetName": "Staj", "range": "C3" }
+      }
+    ]
+  }
+}

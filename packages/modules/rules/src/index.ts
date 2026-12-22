@@ -1,0 +1,528 @@
+import type { DocumentReference, Finding, ResultStatus } from "@stajz/contracts";
+
+export const K_RULE_IDS = [
+  "EK1-01",
+  "EK1-02",
+  "EK1-03",
+  "EK1-04",
+  "EK1-05",
+  "EK1-06",
+  "EK1-07",
+  "EK1-08",
+  "EK1-11",
+  "EK1-12",
+  "EK1-13",
+  "EK1-14",
+  "EK1-15",
+  "EK1-16",
+  "EK1-17",
+  "EK1-18",
+  "EK1-21",
+  "EK1-26",
+] as const;
+export type KRuleId = (typeof K_RULE_IDS)[number];
+
+export interface RuleProfile {
+  readonly id: string;
+  readonly version: string;
+  readonly studentNumberCode: string;
+  readonly studentNumberFirstYear: number;
+  readonly requiredInternshipWorkdays: number;
+  readonly submissionLeadTimeDays: number;
+  readonly submissionLeadTimeUnit?: "calendar" | "business";
+  readonly exactSubmissionLeadTimeAllowed?: boolean;
+  readonly dependentRuleInputStatus: "uncertain" | "not_applicable";
+  readonly allowLowercaseYesNo?: boolean;
+  readonly submissionBlockingRuleIds?: readonly string[];
+}
+
+export interface InternshipWindow {
+  readonly year: number;
+  readonly start: string;
+  readonly end?: string;
+}
+
+export interface RuleCalendar {
+  readonly internshipWindows: readonly InternshipWindow[];
+}
+
+export interface RuleContext {
+  readonly profile: RuleProfile;
+  readonly calendar: RuleCalendar;
+  readonly holidays: readonly string[];
+  readonly evaluationDate: string;
+}
+
+export interface RuleValues {
+  readonly studentNumber?: string;
+  readonly studentName?: string;
+  readonly nationalId?: string;
+  readonly nationality?: string;
+  readonly studentEmail?: string;
+  readonly studentPhone?: string;
+  readonly companyName?: string;
+  readonly companyStampName?: string;
+  readonly activityArea?: string;
+  readonly companyStampActivityArea?: string;
+  readonly companyPhone?: string;
+  readonly companyStampPhone?: string;
+  readonly companyEmail?: string;
+  readonly companyStampEmail?: string;
+  readonly abroadInternship?: string;
+  readonly internshipStart?: string;
+  readonly internshipEnd?: string;
+  readonly saturdayWork?: string;
+  readonly paidInternship?: string;
+  readonly authorityName?: string;
+  readonly authorityStampName?: string;
+  readonly authorityTitle?: string;
+  readonly authorityStampTitle?: string;
+  readonly authorityEmail?: string;
+  readonly authorityStampEmail?: string;
+  readonly authorityPhone?: string;
+  readonly authorityStampPhone?: string;
+  readonly studentApprovalDate?: string;
+  readonly uploadedAt?: string;
+  readonly declaredInternshipDays?: string;
+  readonly uncertainFields?: readonly (keyof RuleValues)[];
+}
+
+export interface RuleInput {
+  readonly values: RuleValues;
+  readonly document?: DocumentReference;
+}
+
+export type RuleFunction = (input: RuleInput, context: RuleContext) => Finding;
+
+function documentOf(input: RuleInput): DocumentReference {
+  return input.document ?? { id: "synthetic-document", type: "pdf", version: 1 };
+}
+
+function result(
+  ruleId: KRuleId,
+  input: RuleInput,
+  context: RuleContext,
+  status: ResultStatus,
+  explanation: string,
+  expected?: string,
+  observed?: string,
+): Finding {
+  const document = documentOf(input);
+  return {
+    id: `${document.id}:${document.version}:${ruleId}`,
+    ruleId,
+    ruleVersion: context.profile.version,
+    document,
+    status,
+    explanation,
+    location: { kind: "document" },
+    ...(expected === undefined ? {} : { expected }),
+    ...(observed === undefined ? {} : { observed }),
+  };
+}
+
+function isUncertain(input: RuleInput, field: keyof RuleValues): boolean {
+  return input.values.uncertainFields?.includes(field) ?? false;
+}
+
+function blank(value: string | undefined): boolean {
+  if (value === undefined) return true;
+  return ["", "-", "—", "yok"].includes(value.trim().toLocaleLowerCase("tr-TR"));
+}
+
+function simpleEmail(value: string | undefined): boolean {
+  if (blank(value) || value === undefined || /\s/.test(value)) return false;
+  const parts = value.split("@");
+  if (parts.length !== 2) return false;
+  const user = parts[0];
+  const domain = parts[1];
+  if (user === undefined || user === "" || domain === undefined || domain === "") return false;
+  return domain.includes(".") && !domain.startsWith(".") && !domain.endsWith(".");
+}
+
+function validPhone(value: string): boolean {
+  let normalized = value.trim().replace(/[\s()\-]/g, "");
+  if (normalized.startsWith("+90")) normalized = normalized.slice(3);
+  else if (normalized.startsWith("90") && normalized.length === 12) normalized = normalized.slice(2);
+  if (normalized.startsWith("0")) normalized = normalized.slice(1);
+  if (!/^\d+$/.test(normalized)) return false;
+  return /^[2345]\d{9}$/.test(normalized) || /^850\d{7}$/.test(normalized) || /^444\d{4}$/.test(normalized);
+}
+
+function oneOrMoreValidPhones(value: string | undefined): boolean {
+  if (blank(value) || value === undefined) return false;
+  return value.split(/[;,]/).some((candidate) => validPhone(candidate));
+}
+
+function isYesNo(value: string | undefined): boolean {
+  return value !== undefined && ["E", "H", "Evet", "Hayır"].includes(value.trim());
+}
+
+function boolIsYes(value: string | undefined, allowLowercase: boolean | undefined): boolean | undefined {
+  if (value === undefined) return undefined;
+  const normalized = value.trim();
+  if (normalized === "E" || normalized === "Evet") return true;
+  if (normalized === "H" || normalized === "Hayır") return false;
+  if (allowLowercase === true && normalized === "e") return true;
+  if (allowLowercase === true && normalized === "h") return false;
+  return undefined;
+}
+
+const monthNumbers = new Map<string, number>([
+  ["ocak", 1], ["şubat", 2], ["subat", 2], ["mart", 3], ["nisan", 4],
+  ["mayıs", 5], ["mayis", 5], ["haziran", 6], ["temmuz", 7], ["ağustos", 8],
+  ["agustos", 8], ["eylül", 9], ["eylul", 9], ["ekim", 10], ["kasım", 11],
+  ["kasim", 11], ["aralık", 12], ["aralik", 12],
+]);
+
+function dayNumber(year: number, month: number, day: number): number | undefined {
+  if (!Number.isInteger(year) || month < 1 || month > 12 || day < 1 || day > 31) return undefined;
+  const milliseconds = Date.UTC(year, month - 1, day);
+  const date = new Date(milliseconds);
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return undefined;
+  return milliseconds / 86_400_000;
+}
+
+function parseDate(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const numeric = value.trim().match(/^(?:(\d{4})-(\d{1,2})-(\d{1,2})|(\d{1,2})[./-](\d{1,2})[./-](\d{4}))$/);
+  if (numeric !== null) {
+    if (numeric[1] !== undefined) return dayNumber(Number(numeric[1]), Number(numeric[2]), Number(numeric[3]));
+    return dayNumber(Number(numeric[6]), Number(numeric[5]), Number(numeric[4]));
+  }
+  const words = value.trim().toLocaleLowerCase("tr-TR").match(/^(\d{1,2})\s+([a-zçğıöşü]+)\s+(\d{4})$/u);
+  if (words === null) return undefined;
+  const month = monthNumbers.get(words[2] ?? "");
+  return month === undefined ? undefined : dayNumber(Number(words[3]), month, Number(words[1]));
+}
+
+function dateYear(day: number): number {
+  return new Date(day * 86_400_000).getUTCFullYear();
+}
+
+function emailFinding(
+  ruleId: "EK1-08" | "EK1-17",
+  input: RuleInput,
+  context: RuleContext,
+  field: "companyEmail" | "authorityEmail",
+  stampField: "companyStampEmail" | "authorityStampEmail",
+): Finding {
+  const value = input.values[field];
+  const stamped = input.values[stampField];
+  if (isUncertain(input, field) || (blank(value) && isUncertain(input, stampField))) {
+    return result(ruleId, input, context, "uncertain", "E-posta alanı güvenle okunamadı.", "Geçerli e-posta", value);
+  }
+  const ok = blank(value) ? simpleEmail(stamped) : simpleEmail(value);
+  return result(ruleId, input, context, ok ? "pass" : "issue", ok ? "E-posta biçimi uygun." : "Geçerli e-posta bulunamadı.", "Geçerli e-posta", value ?? stamped);
+}
+
+function contactPhoneFinding(
+  ruleId: "EK1-07" | "EK1-18",
+  input: RuleInput,
+  context: RuleContext,
+  field: "companyPhone" | "authorityPhone",
+  stampField: "companyStampPhone" | "authorityStampPhone",
+): Finding {
+  const value = input.values[field];
+  const stampValue = input.values[stampField];
+  if (isUncertain(input, field) || (blank(value) && isUncertain(input, stampField))) {
+    return result(ruleId, input, context, "uncertain", "Telefon alanı güvenle okunamadı.", "Kural profiline uygun telefon", value);
+  }
+
+  if (blank(value)) {
+    const exceptionPass = oneOrMoreValidPhones(stampValue);
+    return result(ruleId, input, context, exceptionPass ? "pass" : "issue", exceptionPass ? "Telefon kaşe istisnasıyla bulundu." : "Geçerli telefon bulunamadı.", "Kural profiline uygun telefon", stampValue);
+  }
+
+  const enteredValue = value ?? "";
+  const valid = oneOrMoreValidPhones(enteredValue);
+  if (ruleId === "EK1-18" && !valid && /^dahili\s+\d+$/iu.test(enteredValue.trim())) {
+    const companyPhoneExists =
+      oneOrMoreValidPhones(input.values.companyPhone) ||
+      oneOrMoreValidPhones(input.values.companyStampPhone);
+    return result(ruleId, input, context, companyPhoneExists ? "pass" : "issue", companyPhoneExists ? "Dahili numara firma telefonu ile birlikte verildi." : "Dahili numara için firma telefonu yok.", "Firma telefonu veya geçerli yetkili telefonu", value);
+  }
+  return result(ruleId, input, context, valid ? "pass" : "issue", valid ? "Telefon biçimi uygun." : "Telefon biçimi uygun değil.", "Kural profiline uygun telefon", enteredValue);
+}
+
+function isTurkishLetters(value: string): boolean {
+  return /^[A-Za-zÇĞİÖŞÜçğıöşü]+$/u.test(value);
+}
+
+function validPersonName(value: string | undefined, allowTitles: boolean): boolean {
+  if (blank(value) || value === undefined) return false;
+  let normalized = value.trim();
+  if (allowTitles) {
+    normalized = normalized.replace(/^(?:(?:[A-Za-zÇĞİÖŞÜçğıöşü]{1,8})\.\s*)+/u, "");
+  }
+  const words = normalized.split(/ +/);
+  if (words.length < 2 || words.some((word) => word === "")) return false;
+  return words.every((word) => {
+    if (allowTitles && /^[A-Za-zÇĞİÖŞÜçğıöşü]\.$/u.test(word)) return true;
+    return word.length >= 2 && isTurkishLetters(word);
+  });
+}
+
+function taxIdValid(value: string): boolean {
+  if (!/^\d{11}$/.test(value) || value[0] === "0") return false;
+  const digits = [...value].map(Number);
+  const odd = (digits[0] ?? 0) + (digits[2] ?? 0) + (digits[4] ?? 0) + (digits[6] ?? 0) + (digits[8] ?? 0);
+  const even = (digits[1] ?? 0) + (digits[3] ?? 0) + (digits[5] ?? 0) + (digits[7] ?? 0);
+  const tenth = ((odd * 7 - even) % 10 + 10) % 10;
+  const firstTenSum = digits.slice(0, 10).reduce((sum, digit) => sum + digit, 0);
+  return digits[9] === tenth && digits[10] === firstTenSum % 10;
+}
+
+function parseYesNoFinding(
+  ruleId: "EK1-11" | "EK1-13" | "EK1-14",
+  input: RuleInput,
+  context: RuleContext,
+  field: "abroadInternship" | "saturdayWork" | "paidInternship",
+): Finding {
+  const value = input.values[field];
+  if (isUncertain(input, field)) return result(ruleId, input, context, "uncertain", "E/H alanı güvenle okunamadı.", "E, H, Evet veya Hayır", value);
+  if ((value?.trim() === "e" || value?.trim() === "h") && context.profile.allowLowercaseYesNo === undefined) {
+    return result(ruleId, input, context, "uncertain", "Küçük harf E/H için profil kararı tanımlanmamış.", "Profilde belirlenen E/H yazımı", value);
+  }
+  if ((value?.trim() === "e" || value?.trim() === "h") && context.profile.allowLowercaseYesNo === true) {
+    return result(ruleId, input, context, "pass", "Profil küçük harf E/H kullanımını kabul ediyor.", "Profilde izin verilen E/H yazımı", value);
+  }
+  const valid = isYesNo(value);
+  return result(ruleId, input, context, valid ? "pass" : "issue", valid ? "E/H değeri geçerli." : "E/H değeri eksik veya geçersiz.", "E, H, Evet veya Hayır", value);
+}
+
+function businessDaysBetween(start: number, end: number, holidays: ReadonlySet<number>, saturdayCounts = false): number {
+  let count = 0;
+  for (let day = start + 1; day < end; day += 1) {
+    const weekday = new Date(day * 86_400_000).getUTCDay();
+    if (weekday === 0 || (weekday === 6 && !saturdayCounts) || holidays.has(day)) continue;
+    count += 1;
+  }
+  return count;
+}
+
+function dayDifference(start: number, end: number): number {
+  return end - start;
+}
+
+function rule01(input: RuleInput, context: RuleContext): Finding {
+  const value = input.values.studentNumber;
+  if (isUncertain(input, "studentNumber")) return result("EK1-01", input, context, "uncertain", "Öğrenci numarası güvenle okunamadı.", "12 haneli öğrenci numarası", value);
+  if (value === undefined || !/^\d{12}$/.test(value)) return result("EK1-01", input, context, "issue", "Öğrenci numarası 12 rakam olmalı.", "YYYY + profil kodu + 3 rakam", value);
+  const entryYear = Number(value.slice(0, 4));
+  const evalDay = parseDate(context.evaluationDate);
+  if (evalDay === undefined) return result("EK1-01", input, context, "uncertain", "Değerlendirme günü geçerli değil.", "Geçerli değerlendirme günü", context.evaluationDate);
+  const upperYear = dateYear(evalDay);
+  const valid = value.slice(4, 9) === context.profile.studentNumberCode && entryYear >= context.profile.studentNumberFirstYear && entryYear <= upperYear;
+  return result("EK1-01", input, context, valid ? "pass" : "issue", valid ? "Öğrenci numarası profil biçimine uyuyor." : "Öğrenci numarası profil biçimine uymuyor.", `YYYY${context.profile.studentNumberCode}NNN`, value);
+}
+
+function rule02(input: RuleInput, context: RuleContext): Finding {
+  const value = input.values.studentName;
+  if (isUncertain(input, "studentName")) return result("EK1-02", input, context, "uncertain", "Ad alanı güvenle okunamadı.", "En az iki, harflerden oluşan sözcük", value);
+  const words = value?.trim().split(/ +/) ?? [];
+  const valid = words.length >= 2 && words.every((word) => word.length >= 2 && isTurkishLetters(word));
+  return result("EK1-02", input, context, valid ? "pass" : "issue", valid ? "Ad biçimi kaynak koşullarına uyuyor." : "Ad biçimi kaynak koşullarına uymuyor.", "En az iki sözcük; yalnız harf ve boşluk", value);
+}
+
+function rule03(input: RuleInput, context: RuleContext): Finding {
+  const value = input.values.nationalId;
+  if (isUncertain(input, "nationalId")) return result("EK1-03", input, context, "uncertain", "Kimlik numarası güvenle okunamadı.", "Geçerli 11 haneli numara", value);
+  const digits = value?.trim().match(/^(\d{11})(?:\s*\/\s*[\p{L}. ]+)?$/u)?.[1];
+  const valid = digits !== undefined && taxIdValid(digits) && (!digits.startsWith("99") || !blank(input.values.nationality));
+  return result("EK1-03", input, context, valid ? "pass" : "issue", valid ? "Kimlik numarası biçim kontrolünden geçti." : "Kimlik numarası biçim kontrolünden geçmedi.", "Geçerli 11 haneli numara", value);
+}
+
+function rule04(input: RuleInput, context: RuleContext): Finding {
+  const { studentEmail, studentPhone } = input.values;
+  if (isUncertain(input, "studentEmail") || isUncertain(input, "studentPhone")) return result("EK1-04", input, context, "uncertain", "Öğrenci iletişim alanı güvenle okunamadı.", "E-posta ve cep telefonu", `${studentEmail ?? ""} ${studentPhone ?? ""}`.trim());
+  const phoneDigits = studentPhone?.trim().replace(/[\s()\-]/g, "").replace(/^\+?90/, "").replace(/^0/, "") ?? "";
+  const valid = simpleEmail(studentEmail) && /^5\d{9}$/.test(phoneDigits);
+  return result("EK1-04", input, context, valid ? "pass" : "issue", valid ? "E-posta ve cep telefonu biçimleri uygun." : "E-posta veya cep telefonu biçimi uygun değil.", "Geçerli e-posta ve 5 ile başlayan 10 haneli cep telefonu", `${studentEmail ?? ""} ${studentPhone ?? ""}`.trim());
+}
+
+function rule05(input: RuleInput, context: RuleContext): Finding {
+  const value = input.values.companyName;
+  const stamp = input.values.companyStampName;
+  if (isUncertain(input, "companyName") || (blank(value) && isUncertain(input, "companyStampName"))) return result("EK1-05", input, context, "uncertain", "Firma adı güvenle okunamadı.", "Dolu alan veya firma adı taşıyan kaşe", value);
+  const valid = !blank(value) || !blank(stamp);
+  return result("EK1-05", input, context, valid ? "pass" : "issue", valid ? "Firma adı mevcut." : "Firma adı bulunamadı.", "Firma adı", value ?? stamp);
+}
+
+function rule06(input: RuleInput, context: RuleContext): Finding {
+  const value = input.values.activityArea;
+  const stamp = input.values.companyStampActivityArea;
+  if (isUncertain(input, "activityArea") || (blank(value) && isUncertain(input, "companyStampActivityArea"))) return result("EK1-06", input, context, "uncertain", "Faaliyet alanı güvenle okunamadı.", "Dolu alan veya kaşede faaliyet bilgisi", value);
+  const valid = !blank(value) || !blank(stamp);
+  return result("EK1-06", input, context, valid ? "pass" : "issue", valid ? "Faaliyet alanı mevcut." : "Faaliyet alanı bulunamadı.", "Faaliyet alanı", value ?? stamp);
+}
+
+function rule07(input: RuleInput, context: RuleContext): Finding {
+  return contactPhoneFinding("EK1-07", input, context, "companyPhone", "companyStampPhone");
+}
+
+function rule08(input: RuleInput, context: RuleContext): Finding {
+  return emailFinding("EK1-08", input, context, "companyEmail", "companyStampEmail");
+}
+
+function rule11(input: RuleInput, context: RuleContext): Finding {
+  return parseYesNoFinding("EK1-11", input, context, "abroadInternship");
+}
+
+function rule12(input: RuleInput, context: RuleContext): Finding {
+  const { internshipStart, internshipEnd } = input.values;
+  if (isUncertain(input, "internshipStart") || isUncertain(input, "internshipEnd")) return result("EK1-12", input, context, "uncertain", "Staj tarihi güvenle okunamadı.", "İki geçerli tarih; başlangıç bitişten önce", `${internshipStart ?? ""}/${internshipEnd ?? ""}`);
+  const start = parseDate(internshipStart);
+  const end = parseDate(internshipEnd);
+  const valid = start !== undefined && end !== undefined && start < end;
+  return result("EK1-12", input, context, valid ? "pass" : "issue", valid ? "Staj tarihleri geçerli ve sıralı." : "Staj tarihleri eksik, geçersiz veya sırasız.", "Başlangıç < bitiş", `${internshipStart ?? ""}/${internshipEnd ?? ""}`);
+}
+
+function rule13(input: RuleInput, context: RuleContext): Finding {
+  return parseYesNoFinding("EK1-13", input, context, "saturdayWork");
+}
+
+function rule14(input: RuleInput, context: RuleContext): Finding {
+  return parseYesNoFinding("EK1-14", input, context, "paidInternship");
+}
+
+function rule15(input: RuleInput, context: RuleContext): Finding {
+  const value = input.values.authorityName;
+  const stamped = input.values.authorityStampName;
+  if (isUncertain(input, "authorityName") || (blank(value) && isUncertain(input, "authorityStampName"))) return result("EK1-15", input, context, "uncertain", "Yetkili adı güvenle okunamadı.", "İsim veya isim kaşesi", value);
+  const candidate = blank(value) ? stamped : value;
+  const valid = validPersonName(candidate, true);
+  return result("EK1-15", input, context, valid ? "pass" : "issue", valid ? "Yetkili adı biçimi uygun." : "Yetkili adı biçimi uygun değil.", "En az iki ad sözcüğü; izinli unvan/baş harfler", candidate);
+}
+
+function rule16(input: RuleInput, context: RuleContext): Finding {
+  const value = input.values.authorityTitle;
+  const stamp = input.values.authorityStampTitle;
+  if (isUncertain(input, "authorityTitle") || (blank(value) && isUncertain(input, "authorityStampTitle"))) return result("EK1-16", input, context, "uncertain", "Yetkili unvanı güvenle okunamadı.", "Dolu unvan alanı veya kaşedeki unvan", value);
+  const valid = !blank(value) || !blank(stamp);
+  return result("EK1-16", input, context, valid ? "pass" : "issue", valid ? "Yetkili unvanı mevcut." : "Yetkili unvanı bulunamadı.", "Görev unvanı", value ?? stamp);
+}
+
+function rule17(input: RuleInput, context: RuleContext): Finding {
+  return emailFinding("EK1-17", input, context, "authorityEmail", "authorityStampEmail");
+}
+
+function rule18(input: RuleInput, context: RuleContext): Finding {
+  return contactPhoneFinding("EK1-18", input, context, "authorityPhone", "authorityStampPhone");
+}
+
+function rule21(input: RuleInput, context: RuleContext): Finding {
+  const approval = input.values.studentApprovalDate;
+  const uploadedAt = input.values.uploadedAt ?? context.evaluationDate;
+  const startText = input.values.internshipStart;
+  if (isUncertain(input, "studentApprovalDate") || isUncertain(input, "internshipStart")) return result("EK1-21", input, context, "uncertain", "Onay veya staj başlangıç tarihi güvenle okunamadı.", "Onay ve yükleme tarihi geçerli; yükleme en az 20 gün önce", `${approval ?? ""}/${uploadedAt}/${startText ?? ""}`);
+  const approvalDay = parseDate(approval);
+  const uploadDay = parseDate(uploadedAt);
+  const startDay = parseDate(startText);
+  if (approvalDay === undefined || uploadDay === undefined || startDay === undefined) return result("EK1-21", input, context, "issue", "Onay, yükleme veya başlangıç tarihi eksik/geçersiz.", "Geçerli onay ve yükleme tarihi", `${approval ?? ""}/${uploadedAt}/${startText ?? ""}`);
+  if (approvalDay > uploadDay) return result("EK1-21", input, context, "issue", "Onay tarihi yüklemeden sonra.", "Onay tarihi ≤ yükleme tarihi", approval);
+
+  const calendarDays = dayDifference(uploadDay, startDay);
+  const holidayDays = new Set(context.holidays.map(parseDate).filter((day): day is number => day !== undefined));
+  const businessDays = businessDaysBetween(uploadDay, startDay, holidayDays);
+  let enough: boolean | undefined;
+  if (context.profile.submissionLeadTimeUnit === "calendar") {
+    if (calendarDays === context.profile.submissionLeadTimeDays && context.profile.exactSubmissionLeadTimeAllowed === undefined) {
+      return result("EK1-21", input, context, "uncertain", "Tam gün sınırı profil kararı bekliyor.", `${context.profile.submissionLeadTimeDays} takvim günü`, String(calendarDays));
+    }
+    enough = calendarDays > context.profile.submissionLeadTimeDays ||
+      (calendarDays === context.profile.submissionLeadTimeDays && context.profile.exactSubmissionLeadTimeAllowed === true);
+  } else if (context.profile.submissionLeadTimeUnit === "business") {
+    if (businessDays === context.profile.submissionLeadTimeDays && context.profile.exactSubmissionLeadTimeAllowed === undefined) {
+      return result("EK1-21", input, context, "uncertain", "Tam iş günü sınırı profil kararı bekliyor.", `${context.profile.submissionLeadTimeDays} iş günü`, String(businessDays));
+    }
+    enough = businessDays > context.profile.submissionLeadTimeDays ||
+      (businessDays === context.profile.submissionLeadTimeDays && context.profile.exactSubmissionLeadTimeAllowed === true);
+  } else {
+    const meetsLeadTime = (days: number): boolean | undefined => {
+      if (days > context.profile.submissionLeadTimeDays) return true;
+      if (days < context.profile.submissionLeadTimeDays) return false;
+      return context.profile.exactSubmissionLeadTimeAllowed;
+    };
+    const calendarEnough = meetsLeadTime(calendarDays);
+    const businessEnough = meetsLeadTime(businessDays);
+    if (calendarEnough === undefined || businessEnough === undefined) {
+      return result("EK1-21", input, context, "uncertain", "Gün birimi veya tam gün sınırı açık profil kararı bekliyor.", `En az ${context.profile.submissionLeadTimeDays} gün`, `${calendarDays} takvim / ${businessDays} iş günü`);
+    }
+    if (calendarEnough !== businessEnough) return result("EK1-21", input, context, "uncertain", "Gün türü açık profil kararı bekliyor.", `En az ${context.profile.submissionLeadTimeDays} gün`, `${calendarDays} takvim / ${businessDays} iş günü`);
+    enough = calendarEnough;
+  }
+  return result("EK1-21", input, context, enough ? "pass" : "issue", enough ? "Yükleme süresi koşulu sağlandı." : "Yükleme başlangıçtan yeterince önce değil.", `En az ${context.profile.submissionLeadTimeDays} gün önce`, `${calendarDays} takvim / ${businessDays} iş günü`);
+}
+
+function dependentInputStatus(context: RuleContext): "uncertain" | "not_applicable" {
+  return context.profile.dependentRuleInputStatus;
+}
+
+function rule26(input: RuleInput, context: RuleContext): Finding {
+  const { internshipStart, internshipEnd, saturdayWork, declaredInternshipDays } = input.values;
+  const dependencyFields = ["internshipStart", "internshipEnd", "saturdayWork"] as const;
+  if (dependencyFields.some((field) => isUncertain(input, field))) {
+    return result("EK1-26", input, context, "uncertain", "Bağımlı alanlardan biri güvenle okunamadı.", `Tam ${context.profile.requiredInternshipWorkdays} iş günü`, `${internshipStart ?? ""}/${internshipEnd ?? ""}/${saturdayWork ?? ""}`);
+  }
+  const start = parseDate(internshipStart);
+  const end = parseDate(internshipEnd);
+  const saturdayCounts = boolIsYes(saturdayWork, context.profile.allowLowercaseYesNo);
+  if (start === undefined || end === undefined || start >= end || saturdayCounts === undefined) {
+    const status = dependentInputStatus(context);
+    return result("EK1-26", input, context, status, "Bağımlı tarih veya E/H girdisi değerlendirmeye uygun değil.", "Profilde belirlenen bağımlı girdi davranışı", `${internshipStart ?? ""}/${internshipEnd ?? ""}/${saturdayWork ?? ""}`);
+  }
+  const declared = declaredInternshipDays?.trim().match(/^(\d+)\s*(?:gün|gun)?$/iu)?.[1];
+  if (declared === undefined || Number(declared) !== context.profile.requiredInternshipWorkdays) {
+    return result("EK1-26", input, context, "issue", "Formdaki gün sayısı profilin istediği değere eşit değil.", String(context.profile.requiredInternshipWorkdays), declaredInternshipDays);
+  }
+
+  const year = dateYear(start);
+  const window = context.calendar.internshipWindows.find((candidate) => candidate.year === year);
+  if (window === undefined || dateYear(end) !== year) {
+    return result("EK1-26", input, context, "uncertain", "Bu tarih aralığı için tam akademik takvim yok.", "Yayımlanmış takvim penceresi", `${internshipStart}/${internshipEnd}`);
+  }
+  const windowStart = parseDate(window.start);
+  const windowEnd = window.end === undefined ? undefined : parseDate(window.end);
+  if (windowStart === undefined || start < windowStart || windowEnd !== undefined && (end > windowEnd || end === undefined)) {
+    return result("EK1-26", input, context, "issue", "Staj aralığı takvimde izin verilen pencerenin dışında.", `${window.start}–${window.end ?? "?"}`, `${internshipStart}–${internshipEnd}`);
+  }
+  if (windowEnd === undefined) {
+    return result("EK1-26", input, context, "uncertain", "Takvim penceresinin bitişi yayımlanmamış.", "Tam akademik takvim penceresi", `${internshipStart}–${internshipEnd}`);
+  }
+
+  const holidays = new Set(context.holidays.map(parseDate).filter((day): day is number => day !== undefined));
+  let workdays = 0;
+  for (let day = start; day <= end; day += 1) {
+    const weekday = new Date(day * 86_400_000).getUTCDay();
+    if (weekday === 0 || weekday === 6 && !saturdayCounts || holidays.has(day)) continue;
+    workdays += 1;
+  }
+  const valid = workdays === context.profile.requiredInternshipWorkdays;
+  return result("EK1-26", input, context, valid ? "pass" : "issue", valid ? "Staj gün sayısı ve takvim aralığı uygun." : "Staj iş günü sayısı profil değerine eşit değil.", `${context.profile.requiredInternshipWorkdays} iş günü`, `${workdays} iş günü`);
+}
+
+export const rules: Readonly<Record<KRuleId, RuleFunction>> = {
+  "EK1-01": rule01,
+  "EK1-02": rule02,
+  "EK1-03": rule03,
+  "EK1-04": rule04,
+  "EK1-05": rule05,
+  "EK1-06": rule06,
+  "EK1-07": rule07,
+  "EK1-08": rule08,
+  "EK1-11": rule11,
+  "EK1-12": rule12,
+  "EK1-13": rule13,
+  "EK1-14": rule14,
+  "EK1-15": rule15,
+  "EK1-16": rule16,
+  "EK1-17": rule17,
+  "EK1-18": rule18,
+  "EK1-21": rule21,
+  "EK1-26": rule26,
+};
+
+export function evaluateRule(ruleId: KRuleId, input: RuleInput, context: RuleContext): Finding {
+  return rules[ruleId](input, context);
+}

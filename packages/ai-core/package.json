@@ -1,0 +1,13 @@
+{
+  "name": "@stajz/ai-core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@sinclair/typebox": "0.34.41",
+    "@stajz/contracts": "workspace:*"
+  }
+}
