@@ -1,0 +1,24 @@
+{
+  "name": "@stajz/postgres",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "db:migrate": "tsx src/migrate.ts",
+    "db:seed": "tsx src/seed-synthetic.ts"
+  },
+  "dependencies": {
+    "@stajz/identity": "workspace:*",
+    "dotenv": "16.6.1",
+    "drizzle-orm": "0.45.4",
+    "pg": "8.16.3"
+  },
+  "devDependencies": {
+    "@types/pg": "8.15.6",
+    "drizzle-kit": "0.31.11",
+    "tsx": "4.20.6"
+  }
+}

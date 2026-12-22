@@ -148,6 +148,79 @@ export const CommonErrorSchema = Type.Object(
 );
 export type CommonError = Static<typeof CommonErrorSchema>;
 
+export const SessionErrorCodeSchema = Type.Union([
+  Type.Literal("unauthenticated"),
+  Type.Literal("csrf_failed"),
+]);
+export type SessionErrorCode = Static<typeof SessionErrorCodeSchema>;
+
+export const SessionErrorSchema = Type.Object({
+  code: SessionErrorCodeSchema,
+  message: Type.String({ minLength: 1 }),
+  retryable: Type.Boolean(),
+}, { additionalProperties: false });
+export type SessionError = Static<typeof SessionErrorSchema>;
+export type InternalError = CommonError | SessionError;
+
+export const ApiErrorResponseSchema = Type.Object({
+  error: Type.Object({
+    code: Type.String({ pattern: "^[A-Z][A-Z0-9_]*$" }),
+    message: Type.String({ minLength: 1 }),
+    requestId: Type.String({ minLength: 1 }),
+    retryable: Type.Boolean(),
+    details: Type.Optional(Type.Array(Type.Object({
+      field: Type.Optional(Type.String()),
+      reason: Type.String({ minLength: 1 }),
+    }, { additionalProperties: false }))),
+  }, { additionalProperties: false }),
+}, { additionalProperties: false });
+export type ApiErrorResponse = Static<typeof ApiErrorResponseSchema>;
+
+export const RoleSchema = Type.Union([
+  Type.Literal("student"),
+  Type.Literal("commission"),
+  Type.Literal("admin"),
+]);
+export type Role = Static<typeof RoleSchema>;
+
+export const SessionUserSchema = Type.Object({
+  id: Type.String({ minLength: 1 }),
+  displayName: Type.String({ minLength: 1 }),
+  roles: Type.Array(RoleSchema, { minItems: 1 }),
+  assignedDepartmentIds: Type.Array(Type.String({ minLength: 1 }), {
+    description: "Komisyon olarak görev verilen bölümlerin kimlikleri. Öğrenci bölümü bu listeye eklenmez.",
+  }),
+  departmentId: Type.Optional(Type.String({ minLength: 1 })),
+  isSynthetic: Type.Boolean(),
+  capabilities: Type.Array(Type.String({ minLength: 1 })),
+}, { additionalProperties: false });
+export type SessionUser = Static<typeof SessionUserSchema>;
+
+export const SessionResponseSchema = Type.Object({
+  user: SessionUserSchema,
+  csrfToken: Type.String({ minLength: 32 }),
+}, { additionalProperties: false });
+export type SessionResponse = Static<typeof SessionResponseSchema>;
+
+export const CsrfTokenResponseSchema = Type.Object({
+  csrfToken: Type.String({ minLength: 32 }),
+}, { additionalProperties: false });
+export type CsrfTokenResponse = Static<typeof CsrfTokenResponseSchema>;
+
+export const ScenarioAccountSchema = Type.Object({
+  accountHandle: Type.String({ minLength: 1 }),
+  displayLabel: Type.String({ minLength: 1 }),
+  role: RoleSchema,
+  departmentCode: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  isSynthetic: Type.Literal(true),
+}, { additionalProperties: false });
+export type ScenarioAccount = Static<typeof ScenarioAccountSchema>;
+
+export const ScenarioAccountListSchema = Type.Object({
+  items: Type.Array(ScenarioAccountSchema),
+}, { additionalProperties: false });
+export type ScenarioAccountList = Static<typeof ScenarioAccountListSchema>;
+
 export const TextExtractionMethodSchema = Type.Union([
   Type.Literal("embedded_text"),
   Type.Literal("ocr"),

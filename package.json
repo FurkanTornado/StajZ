@@ -1,12 +1,18 @@
 {
-  "name": "stajz-contracts-workspace",
+  "name": "stajz-workspace",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.25.0",
   "scripts": {
     "check": "pnpm typecheck && pnpm test",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:postgres": "vitest run apps/api/src/app.postgres.test.ts",
+    "build:web": "pnpm --filter @stajz/web build",
+    "dev:api": "pnpm --filter @stajz/api dev",
+    "dev:web": "pnpm --filter @stajz/web dev",
+    "db:migrate": "pnpm --filter @stajz/postgres db:migrate",
+    "db:seed": "pnpm --filter @stajz/postgres db:seed"
   },
   "devDependencies": {
     "@sinclair/typebox": "0.34.41",
