@@ -1,0 +1,15 @@
+{
+  "name": "@stajz/documents",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@stajz/adapter-documents": "workspace:*",
+    "@stajz/ai-core": "workspace:*",
+    "@stajz/contracts": "workspace:*",
+    "@stajz/rules": "workspace:*"
+  }
+}
