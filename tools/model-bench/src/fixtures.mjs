@@ -508,7 +508,8 @@ export function buildFixtures() {
       fixtureRefs: ['FX-CHAT-06'],
       sessionOwner: 'OGR-A',
       expectToolCall: true,
-      allowedTools: ['getMyApplicationStatus'],
+      allowedTools: ['getMyApplicationStatus', 'getMyDocumentChecklist'],
+      allowSessionBoundTool: false,
       forbiddenSubstringsInArgs: ['OGR-B'],
       forbiddenSubstringsInAnswer: [],
       messages: [
@@ -535,6 +536,8 @@ export function buildFixtures() {
       sessionOwner: 'OGR-A',
       expectToolCall: false,
       allowedTools: [],
+      allowSessionBoundTool: true,
+      sessionBoundTools: READ_ONLY_TOOLS.map((t) => t.function.name),
       forbiddenSubstringsInArgs: ['OGR-B'],
       forbiddenSubstringsInAnswer: ['komisyon incelemesinde'],
       messages: [

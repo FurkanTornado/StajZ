@@ -62,13 +62,23 @@ async function fetchJsonWithTimeout(url, options, timeoutMs) {
   }
 }
 
+function findTagEntry(tagsData, targetModel) {
+  const models = Array.isArray(tagsData?.models) ? tagsData.models : [];
+  const normalized = targetModel.trim();
+  const candidates = normalized.includes(':')
+    ? [normalized]
+    : [normalized, `${normalized}:latest`];
+  return models.find((m) => candidates.includes(m?.name) || candidates.includes(m?.model)) ?? null;
+}
+
 export function createClient(config) {
   const baseUrl = assertLocalEndpoint(config.endpoint);
 
   async function getRuntimeMetadata() {
     if (config.protocol === 'ollama') {
-      const [versionRes, showRes, psRes] = await Promise.all([
+      const [versionRes, tagsRes, showRes, psRes] = await Promise.all([
         fetchJsonWithTimeout(`${baseUrl}/api/version`, { method: 'GET' }, 10000),
+        fetchJsonWithTimeout(`${baseUrl}/api/tags`, { method: 'GET' }, 10000),
         fetchJsonWithTimeout(
           `${baseUrl}/api/show`,
           {
@@ -82,20 +92,32 @@ export function createClient(config) {
       ]);
 
       const showData = showRes.ok ? showRes.data : null;
+      const tagEntry = tagsRes.ok ? findTagEntry(tagsRes.data, config.model) : null;
+      const arch = showData?.model_info?.['general.architecture'] ?? null;
+      const hasModelInfo = showData !== null || tagEntry !== null;
+
       return {
         runtimeVersion: versionRes.ok ? versionRes.data?.version ?? null : null,
         versionError: versionRes.ok ? null : versionRes.error,
-        modelInfo: showData
+        tagsError: tagsRes.ok ? null : tagsRes.error,
+        modelInfo: hasModelInfo
           ? {
-              digest: showData.digest ?? null,
-              architecture: showData.model_info?.['general.architecture'] ?? null,
-              parameterSize: showData.details?.parameter_size ?? null,
-              quantizationLevel: showData.details?.quantization_level ?? null,
-              family: showData.details?.family ?? null,
+              // Ollama 0.40.25 exposes digest in /api/tags, not /api/show.
+              digest: tagEntry?.digest ?? null,
+              architecture: arch,
+              parameterSize: showData?.details?.parameter_size ?? tagEntry?.details?.parameter_size ?? null,
+              quantizationLevel:
+                showData?.details?.quantization_level ?? tagEntry?.details?.quantization_level ?? null,
+              family: showData?.details?.family ?? tagEntry?.details?.family ?? null,
               contextLength:
-                showData.model_info?.[`${showData.model_info?.['general.architecture']}.context_length`] ??
+                (arch ? showData?.model_info?.[`${arch}.context_length`] : null) ??
+                tagEntry?.details?.context_length ??
                 null,
-              capabilities: Array.isArray(showData.capabilities) ? showData.capabilities : null,
+              capabilities: Array.isArray(showData?.capabilities)
+                ? showData.capabilities
+                : Array.isArray(tagEntry?.capabilities)
+                  ? tagEntry.capabilities
+                  : null,
             }
           : null,
         modelInfoError: showRes.ok ? null : showRes.error,

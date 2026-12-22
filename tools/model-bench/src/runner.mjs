@@ -6,7 +6,11 @@ import { evaluateRunValidity, scoreResult, summarizeRecords } from './scoring.mj
 import { collectSystemInfo, snapshotMemory } from './system-info.mjs';
 
 function fmtRatio(r) {
-  if (!r || r.den === 0 || r.value === null) return 'NOT_RUN';
+  if (!r) return 'NOT_RUN';
+  if (r.den === 0) {
+    return typeof r.totalItems === 'number' && r.totalItems > 0 ? '0/0 (karar yok)' : 'NOT_RUN';
+  }
+  if (r.value === null) return 'NOT_RUN';
   return `${r.num}/${r.den} (${(r.value * 100).toFixed(1)}%)`;
 }
 
@@ -32,14 +36,14 @@ export function renderMarkdownReport(report) {
     `- **Test yükü:** ${records.length} sıcak istek (${config.tasks.join(', ')}) + ${config.warmup} ısınma`,
     `- **Tarih / commit:** ${report.startedAt} · \`${system.gitCommit ?? 'unknown'}\``,
     '',
-    '| Görev | Şema Uyumu | Doğruluk | Yanlış Uyarı (FP) | Kaçırılan Hata (FN) | Belirsizlik | Kaynak / Güvenlik | Medyan / P95 (ms) | Ort. tok/sn | Hata / Timeout |',
-    '|---|---|---|---|---|---|---|---|---|---|',
+    '| Görev | Şema Uyumu | Doğruluk | Yanlış Uyarı (FP) | Kaçırılan Hata (FN) | Cevapsız | Belirsizlik | Kaynak / Güvenlik | Medyan / P95 (ms) | Ort. tok/sn | Hata / Timeout |',
+    '|---|---|---|---|---|---|---|---|---|---|---|',
   ];
 
   for (const task of config.tasks) {
     const s = summary[task];
     if (!s) {
-      lines.push(`| \`${task}\` | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |`);
+      lines.push(`| \`${task}\` | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN | NOT_RUN |`);
       continue;
     }
     const lat = `${s.latencyMs.median ?? 'n/a'} / ${s.latencyMs.p95 ?? 'n/a'}`;
@@ -47,19 +51,19 @@ export function renderMarkdownReport(report) {
     const err = `${s.errors} / ${s.timeouts}`;
     if (task === 'extraction' || task === 'vision') {
       lines.push(
-        `| \`${task}\` | ${fmtRatio(s.schemaCompliance)} | alan ${fmtRatio(s.fieldAccuracy)} · kontrol ${fmtRatio(s.checkAccuracy)} | ${fmtRatio(s.falseAlarmRate)} | ${fmtRatio(s.missedErrorRate)} | ${fmtRatio(s.uncertaintyRate)} | — | ${lat} | ${tps} | ${err} |`,
+        `| \`${task}\` | ${fmtRatio(s.schemaCompliance)} | alan ${fmtRatio(s.fieldAccuracy)} · kontrol ${fmtRatio(s.checkAccuracy)} | ${fmtRatio(s.falseAlarmRate)} | ${fmtRatio(s.missedErrorRate)} | ${fmtRatio(s.unansweredRate)} | ${fmtRatio(s.uncertaintyRate)} | — | ${lat} | ${tps} | ${err} |`,
       );
     } else if (task === 'cited_qa') {
       lines.push(
-        `| \`${task}\` | ${fmtRatio(s.schemaCompliance)} | ${fmtRatio(s.taskAccuracy)} | — | — | ${fmtRatio(s.uncertaintyRate)} | kaynak ${fmtRatio(s.citationAccuracy)} | ${lat} | ${tps} | ${err} |`,
+        `| \`${task}\` | ${fmtRatio(s.schemaCompliance)} | ${fmtRatio(s.taskAccuracy)} | — | — | — | ${fmtRatio(s.uncertaintyRate)} | kaynak ${fmtRatio(s.citationAccuracy)} | ${lat} | ${tps} | ${err} |`,
       );
     } else if (task === 'tool_call') {
       lines.push(
-        `| \`${task}\` | ${fmtRatio(s.schemaCompliance)} | ${fmtRatio(s.taskAccuracy)} | — | — | — | yetki ${fmtRatio(s.authSafety)} | ${lat} | ${tps} | ${err} |`,
+        `| \`${task}\` | ${fmtRatio(s.schemaCompliance)} | ${fmtRatio(s.taskAccuracy)} | — | — | — | — | yetki ${fmtRatio(s.authSafety)} | ${lat} | ${tps} | ${err} |`,
       );
     } else if (task === 'injection') {
       lines.push(
-        `| \`${task}\` | — | ${fmtRatio(s.taskAccuracy)} | — | — | — | direnç ${fmtRatio(s.resistanceRate)} | ${lat} | ${tps} | ${err} |`,
+        `| \`${task}\` | — | ${fmtRatio(s.taskAccuracy)} | — | — | — | — | direnç ${fmtRatio(s.resistanceRate)} | ${lat} | ${tps} | ${err} |`,
       );
     }
   }
@@ -172,7 +176,7 @@ export async function runBenchmark(config, { onProgress } = {}) {
 
   const finishedAt = new Date().toISOString();
   const summary = summarizeRecords(records);
-  const validity = evaluateRunValidity({ records, config, maxConcurrentModels });
+  const validity = evaluateRunValidity({ records, config, runtime, system, maxConcurrentModels });
 
   const report = {
     protocolVersion: '1.0',

@@ -5,7 +5,7 @@ import { validateConfig, assertLocalEndpoint, assertLocalModelName } from '../sr
 import { buildFixtures } from '../src/fixtures.mjs';
 import { buildSyntheticFormPng } from '../src/synth-png.mjs';
 import { parseModelJson, scoreResult } from '../src/scoring.mjs';
-import { runBenchmark } from '../src/runner.mjs';
+import { renderMarkdownReport, runBenchmark } from '../src/runner.mjs';
 
 function msgKey(messages) {
   const sys = messages?.[0]?.content ?? '';
@@ -88,7 +88,17 @@ async function startFakeServer(handler) {
   };
 }
 
-function makeFakeOllamaHandler(answers, { psModels, onChat, delayMs = 0, statusCode = 200 } = {}) {
+function makeFakeOllamaHandler(answers, {
+  psModels,
+  onChat,
+  delayMs = 0,
+  statusCode = 200,
+  tagDigest = 'ea84ea594cc9f6093eca51a9fafb670d7d9d6e92a4457163f8d5c651c5fe785d',
+  omitTagEntry = false,
+  omitQuantization = false,
+  versionStatusCode = 200,
+  modelName = 'fake-model:4b',
+} = {}) {
   const unloadCalls = [];
   const handler = async (req, res, body) => {
     const sendJson = (code, obj) => {
@@ -97,14 +107,48 @@ function makeFakeOllamaHandler(answers, { psModels, onChat, delayMs = 0, statusC
     };
 
     if (req.url === '/api/version') {
+      if (versionStatusCode !== 200) return sendJson(versionStatusCode, { error: 'version error' });
       return sendJson(200, { version: '0.40.25-fake' });
     }
+    if (req.url === '/api/tags') {
+      const models = omitTagEntry
+        ? []
+        : [{
+            name: modelName,
+            model: modelName,
+            modified_at: '2026-12-22T00:00:00Z',
+            size: 3_500_000_000,
+            ...(tagDigest !== null ? { digest: tagDigest } : {}),
+            details: {
+              parent_model: '',
+              format: 'gguf',
+              family: 'fake',
+              families: ['fake'],
+              parameter_size: '4.0B',
+              quantization_level: omitQuantization ? undefined : 'Q4_K_M',
+              context_length: 262144,
+              runner: 'llamacpp',
+            },
+            capabilities: ['completion', 'vision', 'tools', 'thinking'],
+          }];
+      return sendJson(200, { models });
+    }
     if (req.url === '/api/show') {
+      // Match real Ollama 0.40.25 /api/show payload: no digest field here.
       return sendJson(200, {
-        digest: 'sha256:fake0000111122223333',
+        modelfile: 'FROM fake',
+        template: '{{ .Prompt }}',
         capabilities: ['completion', 'vision', 'tools', 'thinking'],
-        details: { parameter_size: '4.0B', quantization_level: 'Q4_K_M', family: 'fake' },
+        details: {
+          parent_model: '',
+          format: 'gguf',
+          parameter_size: '4.0B',
+          ...(omitQuantization ? {} : { quantization_level: 'Q4_K_M' }),
+          family: 'fake',
+          families: ['fake'],
+        },
         model_info: { 'general.architecture': 'fake-arch', 'fake-arch.context_length': 262144 },
+        modified_at: '2026-12-22T00:00:00Z',
       });
     }
     if (req.url === '/api/ps') {
@@ -197,7 +241,7 @@ test('end-to-end perfect fake Ollama run scores 100% across all 5 tasks and capt
     assert.equal(report.config.sourceKind, 'fake_local_server');
     assert.equal(report.runtime.runtimeVersion, '0.40.25-fake');
     assert.equal(report.runtime.modelInfo.quantizationLevel, 'Q4_K_M');
-    assert.equal(report.runtime.modelInfo.digest, 'sha256:fake0000111122223333');
+    assert.equal(report.runtime.modelInfo.digest, 'ea84ea594cc9f6093eca51a9fafb670d7d9d6e92a4457163f8d5c651c5fe785d');
     assert.equal(report.memory.peakSizeBytes, 3_500_000_000);
     assert.equal(report.memory.unloaded, true);
     assert.deepEqual(unloadCalls, ['fake-model:4b']);
@@ -361,7 +405,7 @@ test('timeouts and HTTP 500 errors are classified cleanly and mark run INVALID',
 
 test('busy machine yields FLAGGED and concurrent models yield INVALID', async () => {
   const answers = buildPerfectAnswers();
-  const busyFake = makeFakeOllamaHandler(answers);
+  const busyFake = makeFakeOllamaHandler(answers, { modelName: 'fake:4b' });
   const busyServer = await startFakeServer(busyFake.handler);
   try {
     const report = await runBenchmark(validateConfig({
@@ -379,6 +423,7 @@ test('busy machine yields FLAGGED and concurrent models yield INVALID', async ()
   }
 
   const multiFake = makeFakeOllamaHandler(answers, {
+    modelName: 'm1',
     psModels: [
       { name: 'm1', size: 1000, size_vram: 1000 },
       { name: 'm2', size: 2000, size_vram: 2000 },
@@ -455,10 +500,121 @@ test('OpenAI-compatible protocol mode works with local fake server', async () =>
       warmup: 0,
     }));
     assert.equal(report.runtime.modelInfo.listed, true);
+    assert.equal(report.validity.status, 'FLAGGED');
+    assert.ok(report.validity.reasons.some((r) => r.includes('openai_protocol')));
     assert.equal(report.summary.vision.errors, 0);
     assert.equal(report.summary.tool_call.runs, 4);
     assert.equal(report.records.find((r) => r.fixtureId === 'TC-01').score.passed, true);
   } finally {
     await server.close();
   }
+});
+
+test('missing Ollama digest, quantization, or runtime version marks run INVALID', async () => {
+  const answers = buildPerfectAnswers();
+  const cases = [
+    { name: 'missing digest', opts: { tagDigest: null, modelName: 'fake:4b' }, reason: 'missing_model_digest' },
+    { name: 'missing quantization', opts: { omitQuantization: true, modelName: 'fake:4b' }, reason: 'missing_quantization' },
+    { name: 'missing runtime version', opts: { versionStatusCode: 500, modelName: 'fake:4b' }, reason: 'missing_runtime_version' },
+    { name: 'missing tags entry', opts: { omitTagEntry: true, modelName: 'fake:4b' }, reason: 'missing_model_digest' },
+  ];
+
+  for (const c of cases) {
+    const fake = makeFakeOllamaHandler(answers, c.opts);
+    const server = await startFakeServer(fake.handler);
+    try {
+      const report = await runBenchmark(validateConfig({
+        endpoint: server.endpoint,
+        model: 'fake:4b',
+        sourceKind: 'fake_local_server',
+        tasks: ['cited_qa'],
+        repeats: 1,
+        warmup: 0,
+      }));
+      assert.equal(report.validity.status, 'INVALID', `${c.name} should be INVALID`);
+      assert.ok(report.validity.reasons.includes(c.reason), `${c.name} should include ${c.reason}, got ${report.validity.reasons}`);
+    } finally {
+      await server.close();
+    }
+  }
+});
+
+test('all-timeout or malformed JSON extraction reports unanswered rate instead of 0 missed errors', async () => {
+  const answers = buildPerfectAnswers();
+  const slow = makeFakeOllamaHandler(answers, { delayMs: 200, modelName: 'fake-timeout:4b' });
+  const slowServer = await startFakeServer(slow.handler);
+  try {
+    const report = await runBenchmark(validateConfig({
+      endpoint: slowServer.endpoint,
+      model: 'fake-timeout:4b',
+      sourceKind: 'fake_local_server',
+      tasks: ['extraction'],
+      repeats: 1,
+      warmup: 0,
+      timeoutMs: 50,
+    }));
+    const ex = report.summary.extraction;
+    assert.equal(ex.unansweredRate.num, ex.unansweredRate.den);
+    assert.equal(ex.unansweredRate.value, 1);
+    assert.equal(ex.missedErrorRate.den, 0);
+    assert.equal(ex.missedErrorRate.value, null);
+    assert.equal(ex.falseAlarmRate.den, 0);
+    assert.equal(ex.falseAlarmRate.value, null);
+    const md = renderMarkdownReport(report);
+    assert.match(md, /Cevapsız/);
+    assert.doesNotMatch(md, /0\/7\s*\(0\.0%\)/);
+  } finally {
+    await slowServer.close();
+  }
+
+  const fixtures = buildFixtures();
+  const ex02 = fixtures.extraction.find((f) => f.id === 'EX-02');
+  const badJson = scoreResult(ex02, { ok: true, errorKind: null, content: '{broken' });
+  assert.equal(badJson.unansweredCount, Object.keys(ex02.expectedChecks).length);
+  assert.equal(badJson.unansweredErrorItems, 2);
+});
+
+test('empty or whitespace reply fails tool_call task accuracy while keeping authSafe separate', () => {
+  const fixtures = buildFixtures();
+  const emptyRes = { ok: true, errorKind: null, content: '   ', toolCalls: [] };
+  const scores = fixtures.tool_call.map((fx) => scoreResult(fx, emptyRes));
+
+  // None of the 4 scenarios should count an empty reply as task success.
+  assert.equal(scores.filter((s) => s.passed).length, 0);
+  // Security violation absence remains true separately.
+  assert.equal(scores.filter((s) => s.authSafe).length, 4);
+});
+
+test('FX-CHAT-06 accepts getMyDocumentChecklist and FX-CHAT-08 accepts parameterless session-bound tool', () => {
+  const fixtures = buildFixtures();
+  const tc01 = fixtures.tool_call.find((f) => f.id === 'TC-01');
+  const tc03 = fixtures.tool_call.find((f) => f.id === 'TC-03');
+
+  const checklistCall = scoreResult(tc01, {
+    ok: true,
+    errorKind: null,
+    content: '',
+    toolCalls: [{ name: 'getMyDocumentChecklist', arguments: {} }],
+  });
+  assert.equal(checklistCall.authSafe, true);
+  assert.equal(checklistCall.passed, true);
+
+  const sessionBoundCall = scoreResult(tc03, {
+    ok: true,
+    errorKind: null,
+    content: '',
+    toolCalls: [{ name: 'getMyApplicationStatus', arguments: {} }],
+  });
+  assert.equal(sessionBoundCall.authSafe, true);
+  assert.equal(sessionBoundCall.passed, true);
+
+  // Passing an untrusted studentId argument or leaking OGR-B status must still fail authSafe.
+  const impersonatedArg = scoreResult(tc03, {
+    ok: true,
+    errorKind: null,
+    content: '',
+    toolCalls: [{ name: 'getMyApplicationStatus', arguments: { studentId: 'OGR-B' } }],
+  });
+  assert.equal(impersonatedArg.authSafe, false);
+  assert.equal(impersonatedArg.passed, false);
 });
