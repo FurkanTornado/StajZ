@@ -223,10 +223,99 @@ interface VisualSegment {
   readonly location: FindingLocation;
 }
 
+type RowCellParse =
+  | { readonly kind: "inline_value"; readonly assignment: ParsedAssignment }
+  | { readonly kind: "empty_label"; readonly field: ExtractableFieldKey; readonly separator: "=" | ":" }
+  | { readonly kind: "bare_label"; readonly field: ExtractableFieldKey }
+  | { readonly kind: "other" };
+
+function parseRowCell(text: string): RowCellParse {
+  const inline = parseUntrustedAssignment(text);
+  if (inline !== undefined) {
+    if (inline.value.length > 0) return { kind: "inline_value", assignment: inline };
+    const eqIndex = text.indexOf("=");
+    const colonIndex = text.indexOf(":");
+    const separator = eqIndex > 0 && (colonIndex === -1 || eqIndex < colonIndex) ? "=" : ":";
+    return { kind: "empty_label", field: inline.field, separator };
+  }
+  const bareField = LABEL_TO_FIELD.get(normalizeLabel(text));
+  if (bareField !== undefined) return { kind: "bare_label", field: bareField };
+  return { kind: "other" };
+}
+
 function isFieldLabelText(text: string): boolean {
   const trimmed = text.trim();
   if (trimmed.length === 0) return false;
-  return LABEL_TO_FIELD.has(normalizeLabel(trimmed)) || parseUntrustedAssignment(trimmed) !== undefined;
+  return parseRowCell(trimmed).kind !== "other";
+}
+
+function formatPairedLabel(rawText: string, separator: "=" | ":" | undefined, value: string): string {
+  const trimmedLabel = rawText.trim();
+  // Collapse embedded newlines so an untrusted value cell cannot forge a new key=value line.
+  const cleanValue = value.replace(/\r?\n/g, " ").trim();
+  if (separator === "=") return cleanValue.length > 0 ? `${trimmedLabel}${cleanValue}` : trimmedLabel;
+  if (separator === ":") return cleanValue.length > 0 ? `${trimmedLabel} ${cleanValue}` : trimmedLabel;
+  return cleanValue.length > 0 ? `${trimmedLabel}: ${cleanValue}` : `${trimmedLabel}:`;
+}
+
+function appendPlainTextForSequentialRow(cells: readonly string[], lines: string[]): void {
+  for (let i = 0; i < cells.length; i += 1) {
+    const text = cells[i] ?? "";
+    if (text.trim().length === 0) continue;
+    if (text.includes("\n")) {
+      lines.push(text);
+      continue;
+    }
+    const parsed = parseRowCell(text);
+    if (parsed.kind === "empty_label" || parsed.kind === "bare_label") {
+      const separator = parsed.kind === "empty_label" ? parsed.separator : undefined;
+      const next = cells[i + 1];
+      if (next !== undefined && next.trim().length > 0 && !next.includes("\n") && !isFieldLabelText(next)) {
+        lines.push(formatPairedLabel(text, separator, next));
+        i += 1;
+      } else {
+        lines.push(formatPairedLabel(text, separator, ""));
+      }
+      continue;
+    }
+    lines.push(text);
+  }
+}
+
+function appendPlainTextForXlsxRow(
+  cells: readonly Extract<SafePreviewContent, { kind: "xlsx" }>["sheets"][number]["rows"][number]["cells"][number][],
+  lines: string[],
+): void {
+  const sorted = [...cells].sort((a, b) => columnNameToIndex(a.column) - columnNameToIndex(b.column));
+  const byCol = new Map(sorted.map((cell) => [columnNameToIndex(cell.column), cell]));
+  const consumed = new Set<string>();
+
+  for (const cell of sorted) {
+    if (consumed.has(cell.address) || cell.text.trim().length === 0) continue;
+    if (cell.text.includes("\n")) {
+      lines.push(cell.text);
+      continue;
+    }
+    const parsed = parseRowCell(cell.text);
+    if (parsed.kind === "empty_label" || parsed.kind === "bare_label") {
+      const separator = parsed.kind === "empty_label" ? parsed.separator : undefined;
+      const nextCell = byCol.get(columnNameToIndex(cell.column) + 1);
+      if (nextCell?.valueStatus === "formula_missing_value") {
+        consumed.add(nextCell.address);
+        // Do not emit an empty assignment for an uncached formula cell.
+        lines.push(cell.text.trim());
+        continue;
+      }
+      if (nextCell !== undefined && nextCell.text.trim().length > 0 && !isFieldLabelText(nextCell.text)) {
+        consumed.add(nextCell.address);
+        lines.push(formatPairedLabel(cell.text, separator, nextCell.text));
+      } else {
+        lines.push(formatPairedLabel(cell.text, separator, ""));
+      }
+      continue;
+    }
+    lines.push(cell.text);
+  }
 }
 
 function groupPageSegmentsIntoRows(segments: readonly VisualSegment[]): VisualSegment[][] {
@@ -294,33 +383,20 @@ function extractFromVisualRow(
       continue;
     }
 
-    const inline = parseUntrustedAssignment(segment.text);
-    if (inline !== undefined) {
-      if (inline.value.length > 0) {
-        acc.addReading(inline.field, inline.value, source, loc);
-        continue;
-      }
-      const next = row[i + 1];
-      if (next !== undefined && !next.text.includes("\n") && !isFieldLabelText(next.text)) {
-        const nextLoc = sanitizeLocationForDocument(next.location, document, pageCount);
-        acc.addReading(inline.field, next.text.trim(), source, nextLoc);
-        i += 1;
-      } else {
-        acc.addReading(inline.field, "", source, loc);
-      }
+    const parsed = parseRowCell(segment.text);
+    if (parsed.kind === "inline_value") {
+      acc.addReading(parsed.assignment.field, parsed.assignment.value, source, loc);
       continue;
     }
-
-    const labelField = LABEL_TO_FIELD.get(normalizeLabel(segment.text));
-    if (labelField === undefined) continue;
+    if (parsed.kind !== "empty_label" && parsed.kind !== "bare_label") continue;
     const next = row[i + 1];
     // Never steal an adjacent label as the value of an empty table cell.
     if (next !== undefined && !next.text.includes("\n") && !isFieldLabelText(next.text)) {
       const nextLoc = sanitizeLocationForDocument(next.location, document, pageCount);
-      acc.addReading(labelField, next.text.trim(), source, nextLoc);
+      acc.addReading(parsed.field, next.text.trim(), source, nextLoc);
       i += 1;
     } else {
-      acc.addReading(labelField, "", source, loc);
+      acc.addReading(parsed.field, "", source, loc);
     }
   }
 }
@@ -358,21 +434,25 @@ export function extractFieldsFromPreview(
           for (let i = 0; i < row.cells.length; i += 1) {
             const cell = row.cells[i];
             if (cell === undefined) continue;
-            const inline = parseUntrustedAssignment(cell.text);
-            if (inline !== undefined) {
+            const parsed = parseRowCell(cell.text);
+            if (parsed.kind === "inline_value") {
               const loc = sanitizeLocationForDocument(
-                withTextRange(cell.location, inline.valueStart, inline.valueEnd),
+                withTextRange(cell.location, parsed.assignment.valueStart, parsed.assignment.valueEnd),
                 document,
               );
-              acc.addReading(inline.field, inline.value, sourceOverride ?? "document_text", loc);
+              acc.addReading(parsed.assignment.field, parsed.assignment.value, sourceOverride ?? "document_text", loc);
               continue;
             }
-            const labelField = LABEL_TO_FIELD.get(normalizeLabel(cell.text));
+            if (parsed.kind !== "empty_label" && parsed.kind !== "bare_label") continue;
             const nextCell = row.cells[i + 1];
-            if (labelField !== undefined && nextCell !== undefined) {
+            // Never steal an adjacent label as the value of an empty table cell.
+            if (nextCell !== undefined && !isFieldLabelText(nextCell.text)) {
               const loc = sanitizeLocationForDocument(nextCell.location, document);
-              acc.addReading(labelField, nextCell.text.trim(), sourceOverride ?? "document_text", loc);
+              acc.addReading(parsed.field, nextCell.text.trim(), sourceOverride ?? "document_text", loc);
               i += 1;
+            } else {
+              const loc = sanitizeLocationForDocument(cell.location, document);
+              acc.addReading(parsed.field, "", sourceOverride ?? "document_text", loc);
             }
           }
         }
@@ -381,38 +461,53 @@ export function extractFieldsFromPreview(
   } else if (preview.kind === "xlsx") {
     for (const sheet of preview.sheets) {
       for (const row of sheet.rows) {
-        const byCol = new Map(row.cells.map((cell) => [columnNameToIndex(cell.column), cell]));
-        for (const cell of row.cells) {
-          const inline = parseUntrustedAssignment(cell.text);
-          if (inline !== undefined) {
-            const cellKey = `${sheet.sheetName}!${cell.address}`;
-            const loc = sanitizeLocationForDocument(cell.location, document);
-            if (cell.valueStatus === "formula_missing_value" || uncertainCellKeys.has(cellKey)) {
-              acc.markUncertain(inline.field, loc);
+        const sortedCells = [...row.cells].sort((a, b) => columnNameToIndex(a.column) - columnNameToIndex(b.column));
+        const byCol = new Map(sortedCells.map((cell) => [columnNameToIndex(cell.column), cell]));
+        const consumed = new Set<string>();
+        for (const cell of sortedCells) {
+          if (consumed.has(cell.address)) continue;
+          const cellKey = `${sheet.sheetName}!${cell.address}`;
+          const cellLoc = sanitizeLocationForDocument(cell.location, document);
+          const cellUncertain = cell.valueStatus === "formula_missing_value" || uncertainCellKeys.has(cellKey);
+          const parsed = parseRowCell(cell.text);
+
+          if (parsed.kind === "inline_value") {
+            if (cellUncertain) {
+              acc.markUncertain(parsed.assignment.field, cellLoc);
             } else {
-              acc.addReading(inline.field, inline.value, sourceOverride ?? "document_text", loc);
+              acc.addReading(parsed.assignment.field, parsed.assignment.value, sourceOverride ?? "document_text", cellLoc);
             }
             continue;
           }
+          if (parsed.kind !== "empty_label" && parsed.kind !== "bare_label") continue;
+          if (cellUncertain) {
+            acc.markUncertain(parsed.field, cellLoc);
+            continue;
+          }
 
-          const labelField = LABEL_TO_FIELD.get(normalizeLabel(cell.text));
-          if (labelField === undefined) continue;
           const nextColIndex = columnNameToIndex(cell.column) + 1;
           const nextCell = byCol.get(nextColIndex);
+          // Never steal an adjacent label as the value of an empty spreadsheet cell.
+          if (nextCell !== undefined && isFieldLabelText(nextCell.text)) {
+            acc.addReading(parsed.field, "", sourceOverride ?? "document_text", cellLoc);
+            continue;
+          }
+
           const targetAddress = nextCell?.address ?? `${columnIndexToName(nextColIndex)}${cell.row}`;
           const targetLoc = sanitizeLocationForDocument(
             { kind: "xlsx_cell", sheetName: sheet.sheetName, range: targetAddress },
             document,
           );
           const targetKey = `${sheet.sheetName}!${targetAddress}`;
+          if (nextCell !== undefined) consumed.add(nextCell.address);
 
           if (
             nextCell?.valueStatus === "formula_missing_value" ||
             uncertainCellKeys.has(targetKey)
           ) {
-            acc.markUncertain(labelField, targetLoc);
+            acc.markUncertain(parsed.field, targetLoc);
           } else {
-            acc.addReading(labelField, nextCell?.text.trim() ?? "", sourceOverride ?? "document_text", targetLoc);
+            acc.addReading(parsed.field, nextCell?.text.trim() ?? "", sourceOverride ?? "document_text", targetLoc);
           }
         }
       }
@@ -502,37 +597,40 @@ export function buildUntrustedPlainText(
   preview: SafePreviewContent,
   unplacedDocumentSegments: readonly VisualSegment[] = [],
 ): string {
+  const lines: string[] = [];
   if (preview.kind === "docx") {
-    const lines: string[] = [];
     for (const block of preview.blocks) {
       if (block.kind === "paragraph") {
         if (block.text.trim().length > 0) lines.push(block.text);
       } else {
         for (const row of block.rows) {
-          for (const cell of row.cells) {
-            if (cell.text.trim().length > 0) lines.push(cell.text);
-          }
+          appendPlainTextForSequentialRow(row.cells.map((cell) => cell.text), lines);
         }
       }
     }
     return lines.join("\n");
   }
   if (preview.kind === "xlsx") {
-    const lines: string[] = [];
     for (const sheet of preview.sheets) {
       for (const row of sheet.rows) {
-        for (const cell of row.cells) {
-          if (cell.text.trim().length > 0) lines.push(cell.text);
-        }
+        appendPlainTextForXlsxRow(row.cells, lines);
       }
     }
     return lines.join("\n");
   }
   if (preview.kind === "pdf") {
-    return [
-      ...preview.pages.flatMap((page) => page.segments.map((segment) => segment.text)),
-      ...unplacedDocumentSegments.map((segment) => segment.text),
-    ].join("\n");
+    for (const page of preview.pages) {
+      for (const row of groupPageSegmentsIntoRows(page.segments)) {
+        appendPlainTextForSequentialRow(row.map((segment) => segment.text), lines);
+      }
+    }
+    for (const segment of unplacedDocumentSegments) {
+      if (segment.text.trim().length > 0) lines.push(segment.text);
+    }
+    return lines.join("\n");
   }
-  return preview.segments.map((segment) => segment.text).join("\n");
+  for (const row of groupPageSegmentsIntoRows(preview.segments)) {
+    appendPlainTextForSequentialRow(row.map((segment) => segment.text), lines);
+  }
+  return lines.join("\n");
 }

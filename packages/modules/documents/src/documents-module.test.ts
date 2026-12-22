@@ -9,6 +9,7 @@ import {
   buildSyntheticXlsx,
 } from "../../../adapters/documents/src/test-helpers.js";
 import {
+  buildUntrustedPlainText,
   createMockAiTaskProfiles,
   createMockOcrPort,
   createMockStructuredExtractionPort,
@@ -1104,5 +1105,357 @@ describe("layered document verification pipeline (mock)", () => {
     expect(oorEk105?.location).toEqual({ kind: "document" });
     expect(oorEk105?.blocksSubmission).toBe(false);
     expect(oorEk105?.aiExecution?.taskProfileId).toBe(profiles.ocr.id);
+  });
+
+  it("handles colon- and bare-labeled table rows consistently across PDF, DOCX, and XLSX with AI on and off", async () => {
+    const blockingContext: RuleContext = {
+      ...referenceContext,
+      profile: {
+        ...referenceContext.profile,
+        submissionBlockingRuleIds: ["EK1-05", "EK1-06", "EK1-07", "EK1-08"],
+      },
+    };
+    const aiModes = [
+      { label: "ai-off", ai: { disabled: true } },
+      { label: "ai-on", ai: defaultAi() },
+    ] as const;
+
+    // 1. Cross-format parity matrix: filled (colon & bare), empty value cell, two-column filled, and empty cell before next label.
+    const docxBytes = buildSyntheticDocx({
+      tables: [
+        {
+          rows: [
+            ["Firma e-posta:", "firma@example.test"],
+            ["Firma adı", "Örnek Firma"],
+            ["Faaliyet alanı:", ""],
+            ["company.phone:", "0200 000 00 00", "student.email", "ogrenci@example.test"],
+            ["student.phone", "0500 000 00 00"],
+          ],
+        },
+      ],
+    });
+    const docxEmptyBeforeLabel = buildSyntheticDocx({
+      tables: [
+        {
+          rows: [
+            ["Firma e-posta:", "Firma telefon:", "0200 000 00 00"],
+            ["Firma adı", "Faaliyet alanı", "Yazılım"],
+          ],
+        },
+      ],
+    });
+    const xlsxBytes = buildSyntheticXlsx({
+      sheets: [
+        {
+          name: "Staj",
+          cells: [
+            { ref: "A1", type: "inlineStr", value: "Firma e-posta:" },
+            { ref: "B1", type: "inlineStr", value: "firma@example.test" },
+            { ref: "A2", type: "inlineStr", value: "Firma adı" },
+            { ref: "B2", type: "inlineStr", value: "Örnek Firma" },
+            { ref: "A3", type: "inlineStr", value: "Faaliyet alanı:" },
+            { ref: "B3", type: "inlineStr", value: "" },
+            { ref: "A4", type: "inlineStr", value: "company.phone:" },
+            { ref: "B4", type: "inlineStr", value: "0200 000 00 00" },
+            { ref: "C4", type: "inlineStr", value: "student.email" },
+            { ref: "D4", type: "inlineStr", value: "ogrenci@example.test" },
+            { ref: "A5", type: "inlineStr", value: "student.phone" },
+            { ref: "B5", type: "inlineStr", value: "0500 000 00 00" },
+          ],
+        },
+      ],
+    });
+    const xlsxEmptyBeforeLabel = buildSyntheticXlsx({
+      sheets: [
+        {
+          name: "Staj",
+          cells: [
+            { ref: "A1", type: "inlineStr", value: "Firma e-posta:" },
+            { ref: "B1", type: "inlineStr", value: "Firma telefon:" },
+            { ref: "C1", type: "inlineStr", value: "0200 000 00 00" },
+            { ref: "A2", type: "inlineStr", value: "Firma adı" },
+            { ref: "B2", type: "inlineStr", value: "Faaliyet alanı" },
+            { ref: "C2", type: "inlineStr", value: "Yazılım" },
+          ],
+        },
+      ],
+    });
+    const pdfBytes = buildSyntheticPdf({
+      pages: [
+        [
+          { text: "Firma e-posta :", x: 40, y: 740 },
+          { text: "firma@example.test", x: 220, y: 740 },
+          { text: "company.name", x: 40, y: 710 },
+          { text: "Ornek Firma", x: 220, y: 710 },
+          { text: "company.activity_area:", x: 40, y: 680 },
+          { text: "company.phone:", x: 40, y: 650 },
+          { text: "0200 000 00 00", x: 160, y: 650 },
+          { text: "student.email", x: 320, y: 650 },
+          { text: "ogrenci@example.test", x: 430, y: 650 },
+          { text: "student.phone", x: 40, y: 620 },
+          { text: "0500 000 00 00", x: 220, y: 620 },
+        ],
+      ],
+    });
+    const pdfEmptyBeforeLabel = buildSyntheticPdf({
+      pages: [
+        [
+          { text: "Firma e-posta :", x: 40, y: 740 },
+          { text: "Firma telefon :", x: 280, y: 740 },
+          { text: "0200 000 00 00", x: 410, y: 740 },
+          { text: "company.name", x: 40, y: 710 },
+          { text: "company.activity_area", x: 280, y: 710 },
+          { text: "Yazilim", x: 430, y: 710 },
+        ],
+      ],
+    });
+
+    const primaryTargets = [
+      { type: "docx" as const, bytes: docxBytes },
+      { type: "xlsx" as const, bytes: xlsxBytes },
+      { type: "pdf" as const, bytes: pdfBytes },
+    ];
+    for (const target of primaryTargets) {
+      for (const { label, ai } of aiModes) {
+        const res = await verifyDocument({
+          bytes: target.bytes,
+          document: { id: `${target.type}-parity-${label}`, type: target.type, version: 1 },
+          ruleContext: blockingContext,
+          uploadedAt: "2026-07-09",
+          ai,
+        });
+        expect(res.conflicts, `${target.type}/${label} conflicts`).toEqual([]);
+        expect(res.findings.find((f) => f.ruleId === "EK1-08")?.status, `${target.type}/${label} EK1-08`).toBe("pass");
+        expect(res.findings.find((f) => f.ruleId === "EK1-05")?.status, `${target.type}/${label} EK1-05`).toBe("pass");
+        expect(res.findings.find((f) => f.ruleId === "EK1-06")?.status, `${target.type}/${label} EK1-06`).toBe("issue");
+        expect(res.findings.find((f) => f.ruleId === "EK1-06")?.blocksSubmission, `${target.type}/${label} EK1-06 block`).toBe(true);
+        expect(res.findings.find((f) => f.ruleId === "EK1-07")?.status, `${target.type}/${label} EK1-07`).toBe("pass");
+        expect(res.findings.find((f) => f.ruleId === "EK1-04")?.status, `${target.type}/${label} EK1-04`).toBe("pass");
+        expect(res.findings.find((f) => f.ruleId === "EK1-08")?.aiExecution, `${target.type}/${label} EK1-08 ai`).toBeUndefined();
+
+        if (target.type === "docx") {
+          expect(res.findings.find((f) => f.ruleId === "EK1-08")?.location).toEqual({
+            kind: "docx_table_cell",
+            tableIndex: 0,
+            rowIndex: 0,
+            cellIndex: 1,
+          });
+          expect(res.findings.find((f) => f.ruleId === "EK1-06")?.location).toEqual({
+            kind: "docx_table_cell",
+            tableIndex: 0,
+            rowIndex: 2,
+            cellIndex: 1,
+          });
+        } else if (target.type === "xlsx") {
+          expect(res.findings.find((f) => f.ruleId === "EK1-08")?.location).toEqual({
+            kind: "xlsx_cell",
+            sheetName: "Staj",
+            range: "B1",
+          });
+          expect(res.findings.find((f) => f.ruleId === "EK1-06")?.location).toEqual({
+            kind: "xlsx_cell",
+            sheetName: "Staj",
+            range: "B3",
+          });
+        } else {
+          const loc = res.findings.find((f) => f.ruleId === "EK1-08")?.location;
+          expect(loc?.kind).toBe("page_region");
+          if (loc?.kind === "page_region") expect(loc.x).toBeCloseTo(220 / 600, 3);
+        }
+      }
+    }
+
+    const emptyBeforeLabelTargets = [
+      { type: "docx" as const, bytes: docxEmptyBeforeLabel },
+      { type: "xlsx" as const, bytes: xlsxEmptyBeforeLabel },
+      { type: "pdf" as const, bytes: pdfEmptyBeforeLabel },
+    ];
+    for (const target of emptyBeforeLabelTargets) {
+      for (const { label, ai } of aiModes) {
+        const res = await verifyDocument({
+          bytes: target.bytes,
+          document: { id: `${target.type}-adjlabel-${label}`, type: target.type, version: 1 },
+          ruleContext: blockingContext,
+          uploadedAt: "2026-07-09",
+          ai,
+        });
+        expect(res.conflicts, `${target.type}/${label} adj conflicts`).toEqual([]);
+        expect(res.findings.find((f) => f.ruleId === "EK1-08")?.status, `${target.type}/${label} adj EK1-08`).toBe("issue");
+        expect(res.findings.find((f) => f.ruleId === "EK1-08")?.observed, `${target.type}/${label} adj EK1-08 obs`).toBe("");
+        expect(res.findings.find((f) => f.ruleId === "EK1-08")?.blocksSubmission).toBe(true);
+        expect(res.findings.find((f) => f.ruleId === "EK1-07")?.status, `${target.type}/${label} adj EK1-07`).toBe("pass");
+        expect(res.findings.find((f) => f.ruleId === "EK1-05")?.status, `${target.type}/${label} adj EK1-05`).toBe("issue");
+        expect(res.findings.find((f) => f.ruleId === "EK1-05")?.observed, `${target.type}/${label} adj EK1-05 obs`).toBe("");
+        expect(res.findings.find((f) => f.ruleId === "EK1-06")?.status, `${target.type}/${label} adj EK1-06`).toBe("pass");
+      }
+    }
+
+    // 2. XLSX uncached formula beside a colon-suffixed label stays uncertain at the formula cell.
+    const xlsxFormulaBytes = buildSyntheticXlsx({
+      sheets: [
+        {
+          name: "Staj",
+          cells: [
+            { ref: "A1", type: "inlineStr", value: "Firma e-posta:" },
+            { ref: "B1", formula: "CONCAT(\"a\",\"@example.test\")" },
+          ],
+        },
+      ],
+    });
+    for (const { label, ai } of aiModes) {
+      const res = await verifyDocument({
+        bytes: xlsxFormulaBytes,
+        document: { id: `xlsx-formula-colon-${label}`, type: "xlsx", version: 1 },
+        ruleContext: blockingContext,
+        uploadedAt: "2026-07-09",
+        ai,
+      });
+      expect(res.conflicts).toEqual([]);
+      expect(res.findings.find((f) => f.ruleId === "EK1-08")?.status).toBe("uncertain");
+      expect(res.findings.find((f) => f.ruleId === "EK1-08")?.blocksSubmission).toBe(false);
+      expect(res.findings.find((f) => f.ruleId === "EK1-08")?.location).toEqual({
+        kind: "xlsx_cell",
+        sheetName: "Staj",
+        range: "B1",
+      });
+    }
+
+    // 3. Image OCR two-column and colon-separated segments preserve row pairing in plain text with no false conflict.
+    const profiles = createMockAiTaskProfiles("1");
+    const imageRes = await verifyDocument({
+      bytes: buildSyntheticPng(400, 300),
+      document: { id: "png-ocr-pairs", type: "png", version: 1 },
+      ruleContext: blockingContext,
+      uploadedAt: "2026-07-09",
+      ai: {
+        ocr: createMockOcrPort({
+          segments: [
+            { text: "Firma e-posta :", location: { kind: "page_region", page: 1, x: 0.05, y: 0.2, width: 0.2, height: 0.04 } },
+            { text: "firma@example.test", location: { kind: "page_region", page: 1, x: 0.3, y: 0.2, width: 0.2, height: 0.04 } },
+            { text: "Firma telefon", location: { kind: "page_region", page: 1, x: 0.55, y: 0.2, width: 0.15, height: 0.04 } },
+            { text: "0200 000 00 00", location: { kind: "page_region", page: 1, x: 0.75, y: 0.2, width: 0.2, height: 0.04 } },
+          ],
+        }),
+        extraction: createMockStructuredExtractionPort(),
+        vision: createMockVisionReviewPort(),
+        profiles,
+      },
+    });
+    expect(imageRes.conflicts).toEqual([]);
+    expect(imageRes.findings.find((f) => f.ruleId === "EK1-08")?.status).toBe("pass");
+    expect(imageRes.findings.find((f) => f.ruleId === "EK1-07")?.status).toBe("pass");
+    expect(imageRes.findings.find((f) => f.ruleId === "EK1-08")?.aiExecution?.taskProfileId).toBe(profiles.ocr.id);
+    expect(imageRes.findings.find((f) => f.ruleId === "EK1-08")?.blocksSubmission).toBe(false);
+  });
+
+  it("keeps label-value pairs on the same line without mixing two-column pairs in buildUntrustedPlainText", () => {
+    const pdfPlain = buildUntrustedPlainText({
+      kind: "pdf",
+      pageCount: 1,
+      hasEmbeddedText: true,
+      pages: [
+        {
+          page: 1,
+          segments: [
+            { text: "Firma e-posta :", location: { kind: "page_region", page: 1, x: 0.05, y: 0.1, width: 0.2, height: 0.03 } },
+            { text: "firma@example.test", location: { kind: "page_region", page: 1, x: 0.3, y: 0.1, width: 0.2, height: 0.03 } },
+            { text: "Firma telefon", location: { kind: "page_region", page: 1, x: 0.55, y: 0.1, width: 0.15, height: 0.03 } },
+            { text: "0200 000 00 00", location: { kind: "page_region", page: 1, x: 0.75, y: 0.1, width: 0.2, height: 0.03 } },
+            { text: "company.email=", location: { kind: "page_region", page: 1, x: 0.05, y: 0.2, width: 0.2, height: 0.03 } },
+            { text: "company.phone:", location: { kind: "page_region", page: 1, x: 0.55, y: 0.2, width: 0.15, height: 0.03 } },
+            { text: "0200 000 00 01", location: { kind: "page_region", page: 1, x: 0.75, y: 0.2, width: 0.2, height: 0.03 } },
+          ],
+        },
+      ],
+    });
+    expect(pdfPlain).toBe([
+      "Firma e-posta : firma@example.test",
+      "Firma telefon: 0200 000 00 00",
+      "company.email=",
+      "company.phone: 0200 000 00 01",
+    ].join("\n"));
+
+    const docxPlain = buildUntrustedPlainText({
+      kind: "docx",
+      blocks: [
+        {
+          kind: "table",
+          tableIndex: 0,
+          rows: [
+            {
+              rowIndex: 0,
+              cells: [
+                { cellIndex: 0, text: "Firma e-posta:", location: { kind: "docx_table_cell", tableIndex: 0, rowIndex: 0, cellIndex: 0 } },
+                { cellIndex: 1, text: "firma@example.test", location: { kind: "docx_table_cell", tableIndex: 0, rowIndex: 0, cellIndex: 1 } },
+                { cellIndex: 2, text: "Firma telefon", location: { kind: "docx_table_cell", tableIndex: 0, rowIndex: 0, cellIndex: 2 } },
+                { cellIndex: 3, text: "0200 000 00 00", location: { kind: "docx_table_cell", tableIndex: 0, rowIndex: 0, cellIndex: 3 } },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(docxPlain).toBe([
+      "Firma e-posta: firma@example.test",
+      "Firma telefon: 0200 000 00 00",
+    ].join("\n"));
+
+    const xlsxPlain = buildUntrustedPlainText({
+      kind: "xlsx",
+      sheets: [
+        {
+          sheetName: "Staj",
+          rows: [
+            {
+              rowIndex: 0,
+              cells: [
+                { address: "A1", column: "A", row: 1, text: "Firma e-posta:", valueStatus: "present", formulaIgnored: false, location: { kind: "xlsx_cell", sheetName: "Staj", range: "A1" } },
+                { address: "B1", column: "B", row: 1, text: "firma@example.test", valueStatus: "present", formulaIgnored: false, location: { kind: "xlsx_cell", sheetName: "Staj", range: "B1" } },
+                { address: "C1", column: "C", row: 1, text: "Firma telefon", valueStatus: "present", formulaIgnored: false, location: { kind: "xlsx_cell", sheetName: "Staj", range: "C1" } },
+                { address: "D1", column: "D", row: 1, text: "0200 000 00 00", valueStatus: "present", formulaIgnored: false, location: { kind: "xlsx_cell", sheetName: "Staj", range: "D1" } },
+              ],
+            },
+            {
+              rowIndex: 1,
+              cells: [
+                { address: "A2", column: "A", row: 2, text: "Firma adı", valueStatus: "present", formulaIgnored: false, location: { kind: "xlsx_cell", sheetName: "Staj", range: "A2" } },
+                // Empty B2 gap must not pair A2 with C2.
+                { address: "C2", column: "C", row: 2, text: "Not", valueStatus: "present", formulaIgnored: false, location: { kind: "xlsx_cell", sheetName: "Staj", range: "C2" } },
+              ],
+            },
+            {
+              rowIndex: 2,
+              cells: [
+                { address: "A3", column: "A", row: 3, text: "Çalışan Sayısı", valueStatus: "present", formulaIgnored: false, location: { kind: "xlsx_cell", sheetName: "Staj", range: "A3" } },
+                { address: "B3", column: "B", row: 3, text: "", valueStatus: "formula_missing_value", formulaIgnored: true, location: { kind: "xlsx_cell", sheetName: "Staj", range: "B3" } },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    expect(xlsxPlain).toBe([
+      "Firma e-posta: firma@example.test",
+      "Firma telefon: 0200 000 00 00",
+      "Firma adı:",
+      "Not",
+      "Çalışan Sayısı",
+    ].join("\n"));
+
+    const imagePlain = buildUntrustedPlainText({
+      kind: "image",
+      width: 400,
+      height: 300,
+      segments: [
+        { text: "Firma e-posta :", location: { kind: "page_region", page: 1, x: 0.05, y: 0.2, width: 0.2, height: 0.04 } },
+        { text: "firma@example.test", location: { kind: "page_region", page: 1, x: 0.3, y: 0.2, width: 0.2, height: 0.04 } },
+        { text: "company.phone=", location: { kind: "page_region", page: 1, x: 0.55, y: 0.2, width: 0.15, height: 0.04 } },
+        { text: "0200 000 00 00", location: { kind: "page_region", page: 1, x: 0.75, y: 0.2, width: 0.2, height: 0.04 } },
+      ],
+    });
+    expect(imagePlain).toBe([
+      "Firma e-posta : firma@example.test",
+      "company.phone=0200 000 00 00",
+    ].join("\n"));
   });
 });
