@@ -265,12 +265,12 @@ function contactPhoneFinding(
   const enteredValue = value ?? "";
   const valid = oneOrMoreValidPhones(enteredValue);
   if (ruleId === "EK1-18" && !valid && /^(?:dahili\s*)?\d{1,6}$/iu.test(enteredValue.trim())) {
-    if ((isUncertain(input, "companyPhone") || isUncertain(input, "companyStampPhone")) && !oneOrMoreValidPhones(input.values.companyPhone) && !oneOrMoreValidPhones(input.values.companyStampPhone)) {
+    const knownCompanyPhone = !isUncertain(input, "companyPhone") && oneOrMoreValidPhones(input.values.companyPhone);
+    const knownStampPhone = !isUncertain(input, "companyStampPhone") && oneOrMoreValidPhones(input.values.companyStampPhone);
+    if ((isUncertain(input, "companyPhone") || isUncertain(input, "companyStampPhone")) && !knownCompanyPhone && !knownStampPhone) {
       return result(ruleId, input, context, "uncertain", "Dahili numarayı doğrulamak için firma telefonu belirsiz.", "Firma telefonu ve dahili numara", enteredValue);
     }
-    const companyPhoneExists =
-      oneOrMoreValidPhones(input.values.companyPhone) ||
-      oneOrMoreValidPhones(input.values.companyStampPhone);
+    const companyPhoneExists = knownCompanyPhone || knownStampPhone;
     return result(ruleId, input, context, companyPhoneExists ? "pass" : "issue", companyPhoneExists ? "Dahili numara firma telefonu ile birlikte verildi." : "Dahili numara için firma telefonu yok.", "Firma telefonu veya geçerli yetkili telefonu", value);
   }
   return result(ruleId, input, context, valid ? "pass" : "issue", valid ? "Telefon biçimi uygun." : "Telefon biçimi uygun değil.", "Kural profiline uygun telefon", enteredValue);
@@ -351,7 +351,8 @@ function rule01(input: RuleInput, context: RuleContext): Finding {
 function rule02(input: RuleInput, context: RuleContext): Finding {
   const value = input.values.studentName;
   if (isUncertain(input, "studentName")) return result("EK1-02", input, context, "uncertain", "Ad alanı güvenle okunamadı.", "En az iki, harflerden oluşan sözcük", value);
-  const words = value?.trim().split(/ +/) ?? [];
+  const normalized = value?.normalize("NFC").trim();
+  const words = normalized?.split(/ +/) ?? [];
   const valid = words.length >= 2 && words.every((word) => word.length >= 2 && isTurkishLetters(word));
   return result("EK1-02", input, context, valid ? "pass" : "issue", valid ? "Ad biçimi kaynak koşullarına uyuyor." : "Ad biçimi kaynak koşullarına uymuyor.", "En az iki sözcük; yalnız harf ve boşluk", value);
 }
@@ -363,6 +364,9 @@ function rule03(input: RuleInput, context: RuleContext): Finding {
   const digits = match?.[1];
   const suffixNationality = match?.[2]?.replace(/[.\s]/g, "");
   const nationality = !blank(input.values.nationality) ? input.values.nationality : suffixNationality;
+  if (digits !== undefined && digits.startsWith("99") && taxIdValid(digits) && blank(suffixNationality) && isUncertain(input, "nationality")) {
+    return result("EK1-03", input, context, "uncertain", "99 ile başlayan numarada uyruk alanı güvenle okunamadı.", "Uyruk", input.values.nationality);
+  }
   const valid = digits !== undefined && taxIdValid(digits) && (!digits.startsWith("99") || !blank(nationality));
   return result("EK1-03", input, context, valid ? "pass" : "issue", valid ? "Kimlik numarası biçim kontrolünden geçti." : "Kimlik numarası biçim kontrolünden geçmedi.", "Geçerli 11 haneli numara", value);
 }

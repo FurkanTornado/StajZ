@@ -131,3 +131,21 @@ describe("second rule correction regressions and source examples", () => {
     expect(evaluateRule("EK1-26", { values: { ...baseValues, internshipStart: "20.07.2026", internshipEnd: "21.08.2026", declaredInternshipDays: "Yaz stajı, 20 gün" } }, context).status).toBe("issue");
   });
 });
+
+describe("three review regressions", () => {
+  const context = makeRuleContext({ id: "three-review-regressions", ruleId: "EK1-03", expected: "pass" });
+  it("returns uncertain when a 99 identity depends on unreadable nationality", () => {
+    expect(evaluateRule("EK1-03", { values: { ...baseValues, nationalId: "99000000042", nationality: "", uncertainFields: ["nationality"] } }, context).status).toBe("uncertain");
+    expect(evaluateRule("EK1-03", { values: { ...baseValues, nationalId: "10000000146", nationality: "", uncertainFields: ["nationality"] } }, context).status).toBe("pass");
+  });
+  it("does not trust a phone value marked uncertain to validate an extension", () => {
+    expect(evaluateRule("EK1-18", { values: { ...baseValues, authorityPhone: "10116", companyPhone: "0200 000 00 00", companyStampPhone: "", uncertainFields: ["companyPhone"] } }, context).status).toBe("uncertain");
+    expect(evaluateRule("EK1-18", { values: { ...baseValues, authorityPhone: "10116", companyPhone: "", companyStampPhone: "0200 000 00 00", uncertainFields: ["companyPhone"] } }, context).status).toBe("pass");
+    expect(evaluateRule("EK1-18", { values: { ...baseValues, authorityPhone: "10116", companyPhone: "", companyStampPhone: "0200 000 00 00", uncertainFields: ["companyStampPhone"] } }, context).status).toBe("uncertain");
+  });
+  it("normalizes Unicode before checking name word length", () => {
+    const name = "Ö Şen".normalize("NFD");
+    expect(evaluateRule("EK1-02", { values: { ...baseValues, studentName: name } }, context).status).toBe("issue");
+    expect(evaluateRule("EK1-15", { values: { ...baseValues, authorityName: name } }, context).status).toBe("issue");
+  });
+});
