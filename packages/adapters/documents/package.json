@@ -1,0 +1,15 @@
+{
+  "name": "@stajz/adapter-documents",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@stajz/contracts": "workspace:*",
+    "fast-xml-parser": "5.12.1",
+    "fflate": "0.8.4",
+    "pdfjs-dist": "6.5.438"
+  }
+}
