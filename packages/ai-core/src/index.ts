@@ -1,6 +1,6 @@
 import { Type } from "@sinclair/typebox";
 import type { Static } from "@sinclair/typebox";
-import type { CommonError, Finding, TextExtractionResult } from "@stajz/contracts";
+import type { AiExecution, CommonError, Finding, TextExtractionResult } from "@stajz/contracts";
 
 export const DataClassSchema = Type.Union([
   Type.Literal("public"),
@@ -38,7 +38,11 @@ export type CapabilityDeclaration = Static<typeof CapabilityDeclarationSchema>;
 export const TaskProfileSchema = Type.Object(
   {
     id: Type.String({ minLength: 1 }),
+    version: Type.String({ minLength: 1 }),
     taskType: AiTaskTypeSchema,
+    providerId: Type.String({ minLength: 1 }),
+    modelId: Type.String({ minLength: 1 }),
+    endpointProfileId: Type.String({ minLength: 1 }),
     dataClass: DataClassSchema,
     requiredCapability: AiTaskTypeSchema,
     timeoutMs: Type.Integer({ minimum: 1, maximum: 300_000 }),
@@ -70,7 +74,8 @@ export interface ChatRequest {
 }
 
 export interface ChatResult {
-  readonly status: "pass" | "uncertain" | "technical_error";
+  readonly status: "pass" | "uncertain";
+  readonly execution: AiExecution;
   readonly text?: string;
   readonly sourceIds: readonly string[];
   readonly toolCallCandidate?: { readonly name: string; readonly arguments: unknown };
@@ -89,7 +94,8 @@ export interface StructuredField {
 }
 
 export interface StructuredExtractionResult {
-  readonly status: "pass" | "uncertain" | "technical_error";
+  readonly status: "pass" | "uncertain";
+  readonly execution: AiExecution;
   readonly fields: readonly StructuredField[];
 }
 
@@ -100,7 +106,8 @@ export interface VisionReviewRequest {
 }
 
 export interface VisionReviewResult {
-  readonly status: "pass" | "uncertain" | "technical_error";
+  readonly status: "pass" | "uncertain";
+  readonly execution: AiExecution;
   readonly findings: readonly Finding[];
 }
 
@@ -109,7 +116,8 @@ export interface EmbeddingRequest {
 }
 
 export interface EmbeddingResult {
-  readonly status: "pass" | "uncertain" | "technical_error";
+  readonly status: "pass" | "uncertain";
+  readonly execution: AiExecution;
   readonly vectors: readonly (readonly number[])[];
   readonly dimensions: number;
 }
@@ -120,7 +128,8 @@ export interface RerankingRequest {
 }
 
 export interface RerankingResult {
-  readonly status: "pass" | "uncertain" | "technical_error";
+  readonly status: "pass" | "uncertain";
+  readonly execution: AiExecution;
   readonly ranked: readonly { readonly id: string; readonly score: number }[];
 }
 

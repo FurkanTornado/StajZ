@@ -31,9 +31,14 @@ describe("AI port mock contract", () => {
   it("declares data class and task profile without provider identity", () => {
     const profile = makeTaskProfile("structured_extraction", "personal");
     expect(profile).toMatchObject({ taskType: "structured_extraction", dataClass: "personal", allowExternalProcessing: false });
+    expect(profile).toMatchObject({ providerId: "mock", modelId: "mock-model", endpointProfileId: "mock-endpoint", version: "1" });
     expect(Value.Check(TaskProfileSchema, profile)).toBe(true);
     expect(Value.Check(CapabilityDeclarationSchema, createMockAiPorts().chat.capabilities)).toBe(true);
     expect("provider" in profile).toBe(false);
     expect("model" in profile).toBe(false);
+  });
+
+  it("uses AiPortError as the sole technical failure path", async () => {
+    await expect(portContractCases[0]!.invoke(createMockAiPorts("technical_error"), makeTaskProfile("chat"))).rejects.toBeInstanceOf(AiPortError);
   });
 });

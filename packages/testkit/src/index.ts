@@ -29,6 +29,7 @@ const capabilities: CapabilityDeclaration = {
   contextWindowTokens: 4096,
   maxInputTokens: 2048,
 };
+const executionFor = (profile: TaskProfile) => ({ mode: "mock", isMock: true, providerId: profile.providerId, modelId: profile.modelId, modelVersion: "fixture-v1", taskProfileId: profile.id, taskProfileVersion: profile.version } as const);
 
 function failureFor(behavior: "timeout" | "technical_error"): CommonError {
   return behavior === "timeout"
@@ -48,6 +49,9 @@ const uncertainFinding: Finding = {
   ruleVersion: "mock-v1",
   document: { id: "mock-document", type: "pdf", version: 1 },
   status: "uncertain",
+  sourceType: "ai",
+  blocksSubmission: false,
+  aiExecution: { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-model", modelVersion: "fixture-v1", taskProfileId: "vision-review", taskProfileVersion: "1" },
   explanation: "Mock sağlayıcı değeri kesinleştiremedi.",
   location: { kind: "document" },
 };
@@ -56,57 +60,64 @@ export function createMockAiPorts(behavior: MockBehavior = "success"): AiPorts {
   return {
     chat: {
       capabilities,
-      async complete() {
+      async complete(_request, profile) {
         throwIfFailure(behavior);
+        const execution = executionFor(profile);
         return behavior === "uncertain"
-          ? { status: "uncertain", sourceIds: [] }
-          : { status: "pass", text: "Sentetik yanıt.", sourceIds: ["source-1"] };
+          ? { status: "uncertain", execution, sourceIds: [] }
+          : { status: "pass", execution, text: "Sentetik yanıt.", sourceIds: ["source-1"] };
       },
     },
     extraction: {
       capabilities,
-      async extract() {
+      async extract(_request, profile) {
         throwIfFailure(behavior);
+        const execution = executionFor(profile);
         return behavior === "uncertain"
-          ? { status: "uncertain", fields: [{ name: "studentNumber", value: null, confidence: "uncertain", source: { kind: "document" } }] }
-          : { status: "pass", fields: [{ name: "studentNumber", value: "202313709999", confidence: "certain", source: { kind: "document" } }] };
+          ? { status: "uncertain", execution, fields: [{ name: "studentNumber", value: null, confidence: "uncertain", source: { kind: "document" } }] }
+          : { status: "pass", execution, fields: [{ name: "studentNumber", value: "202313709999", confidence: "certain", source: { kind: "document" } }] };
       },
     },
     vision: {
       capabilities,
-      async review() {
+      async review(_request, profile) {
         throwIfFailure(behavior);
+        const execution = executionFor(profile);
         return behavior === "uncertain"
-          ? { status: "uncertain", findings: [uncertainFinding] }
-          : { status: "pass", findings: [] };
+          ? { status: "uncertain", execution, findings: [{ ...uncertainFinding, aiExecution: execution }] }
+          : { status: "pass", execution, findings: [] };
       },
     },
     embedding: {
       capabilities,
-      async embed() {
+      async embed(_request, profile) {
         throwIfFailure(behavior);
+        const execution = executionFor(profile);
         return behavior === "uncertain"
-          ? { status: "uncertain", vectors: [], dimensions: 3 }
-          : { status: "pass", vectors: [[0.1, 0.2, 0.3]], dimensions: 3 };
+          ? { status: "uncertain", execution, vectors: [], dimensions: 3 }
+          : { status: "pass", execution, vectors: [[0.1, 0.2, 0.3]], dimensions: 3 };
       },
     },
     reranking: {
       capabilities,
-      async rerank() {
+      async rerank(_request, profile) {
         throwIfFailure(behavior);
+        const execution = executionFor(profile);
         return behavior === "uncertain"
-          ? { status: "uncertain", ranked: [] }
-          : { status: "pass", ranked: [{ id: "candidate-1", score: 0.9 }] };
+          ? { status: "uncertain", execution, ranked: [] }
+          : { status: "pass", execution, ranked: [{ id: "candidate-1", score: 0.9 }] };
       },
     },
     ocr: {
       capabilities,
-      async recognize(request) {
+      async recognize(request, profile) {
         throwIfFailure(behavior);
+        const execution = executionFor(profile);
         const document = { id: request.document.id, type: request.document.type, version: request.document.version } as const;
         return behavior === "uncertain"
           ? {
               status: "uncertain",
+              execution,
               document,
               method: "ocr",
               explanation: "Sentetik OCR sonucu belirsiz.",
@@ -114,6 +125,7 @@ export function createMockAiPorts(behavior: MockBehavior = "success"): AiPorts {
             }
           : {
               status: "success",
+              execution,
               document,
               method: "ocr",
               text: "Sentetik OCR metni.",
@@ -183,6 +195,10 @@ export const portContractCases: readonly PortContractCase[] = [
 export function makeTaskProfile(taskType: TaskProfile["taskType"], dataClass: TaskProfile["dataClass"] = "personal"): TaskProfile {
   return {
     id: `test-${taskType}`,
+    version: "1",
+    providerId: "mock",
+    modelId: "mock-model",
+    endpointProfileId: "mock-endpoint",
     taskType,
     dataClass,
     requiredCapability: taskType,

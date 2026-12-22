@@ -5,6 +5,8 @@ import {
   CommonErrorSchema,
   FindingSchema,
   isFinding,
+  isAiExecution,
+  findingBlocksSubmission,
   ResultStatusSchema,
   TextExtractionResultSchema,
 } from "./index.js";
@@ -17,6 +19,8 @@ function finding(type: Finding["document"]["type"], location: Finding["location"
     ruleVersion: "v1",
     document: { id: "synthetic-document", type, version: 1 },
     status: "pass",
+    sourceType: "deterministic_rule",
+    blocksSubmission: false,
     explanation: "Sentetik fixture.",
     location,
   };
@@ -58,6 +62,7 @@ describe("contract schemas", () => {
   it("validates extraction results, analysis jobs and common errors", () => {
     expect(Value.Check(TextExtractionResultSchema, {
       status: "success",
+      execution: { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-model", modelVersion: "fixture-v1", taskProfileId: "t", taskProfileVersion: "1" },
       document: { id: "synthetic-document", type: "docx", version: 2 },
       method: "docx_text",
       text: "student.email=synthetic@example.test",
@@ -65,6 +70,7 @@ describe("contract schemas", () => {
     })).toBe(true);
     expect(Value.Check(TextExtractionResultSchema, {
       status: "uncertain",
+      execution: { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-model", modelVersion: "fixture-v1", taskProfileId: "t", taskProfileVersion: "1" },
       document: { id: "synthetic-document", type: "xlsx", version: 1 },
       method: "xlsx_values",
       explanation: "Formülün kayıtlı değeri yok.",
@@ -79,5 +85,18 @@ describe("contract schemas", () => {
       updatedAt: "2026-12-22T00:00:00.000Z",
     })).toBe(true);
     expect(Value.Check(CommonErrorSchema, { code: "timeout", message: "İşlem zaman aşımına uğradı.", retryable: true })).toBe(true);
+  });
+
+  it("rejects inconsistent mock/real execution labels", () => {
+    expect(isAiExecution({ mode: "mock", isMock: true, providerId: "mock", modelId: "m", modelVersion: "1", taskProfileId: "t", taskProfileVersion: "1" })).toBe(true);
+    expect(isAiExecution({ mode: "hosted", isMock: true, providerId: "mock", modelId: "m", modelVersion: "1", taskProfileId: "t", taskProfileVersion: "1" })).toBe(false);
+  });
+
+  it("only allows a listed deterministic issue to block submission", () => {
+    const exactIssue = { ...finding("pdf", { kind: "document" }), status: "issue" as const, blocksSubmission: true };
+    expect(isFinding(exactIssue)).toBe(true);
+    expect(findingBlocksSubmission(exactIssue, ["EK1-01"])).toBe(true);
+    expect(findingBlocksSubmission({ ...exactIssue, sourceType: "ai", blocksSubmission: false, aiExecution: { mode: "mock", isMock: true, providerId: "mock", modelId: "m", modelVersion: "1", taskProfileId: "t", taskProfileVersion: "1" } }, ["EK1-01"])).toBe(false);
+    expect(isFinding({ ...exactIssue, status: "uncertain" })).toBe(false);
   });
 });

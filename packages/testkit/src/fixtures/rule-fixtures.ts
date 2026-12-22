@@ -31,7 +31,7 @@ export const baseValues: RuleValues = {
   authorityPhone: "0500 000 00 01",
   studentApprovalDate: "08.07.2026",
   uploadedAt: "09.07.2026",
-  declaredInternshipDays: "20 gün",
+  declaredInternshipDays: "Yaz stajı, 20 gün",
 };
 
 export const fixtureContext: RuleContext = {

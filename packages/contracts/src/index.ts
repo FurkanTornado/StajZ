@@ -11,6 +11,17 @@ export const ResultStatusSchema = Type.Union([
 ]);
 export type ResultStatus = Static<typeof ResultStatusSchema>;
 
+export const AiExecutionSchema = Type.Object({
+  mode: Type.Union([Type.Literal("mock"), Type.Literal("local"), Type.Literal("hosted"), Type.Literal("disabled")]),
+  isMock: Type.Boolean(),
+  providerId: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  modelId: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  modelVersion: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  taskProfileId: Type.String({ minLength: 1 }),
+  taskProfileVersion: Type.String({ minLength: 1 }),
+}, { additionalProperties: false });
+export type AiExecution = Static<typeof AiExecutionSchema>;
+
 export const DocumentTypeSchema = Type.Union([
   Type.Literal("pdf"),
   Type.Literal("jpeg"),
@@ -100,6 +111,9 @@ export const FindingSchema = Type.Object(
     ruleVersion: Type.String({ minLength: 1 }),
     document: DocumentReferenceSchema,
     status: ResultStatusSchema,
+    sourceType: Type.Union([Type.Literal("deterministic_rule"), Type.Literal("ai"), Type.Literal("system")]),
+    blocksSubmission: Type.Boolean(),
+    aiExecution: Type.Optional(AiExecutionSchema),
     expected: Type.Optional(Type.String()),
     observed: Type.Optional(Type.String()),
     explanation: Type.String({ minLength: 1 }),
@@ -154,6 +168,7 @@ export const TextExtractionResultSchema = Type.Union([
   Type.Object(
     {
       status: Type.Literal("success"),
+      execution: AiExecutionSchema,
       document: DocumentReferenceSchema,
       method: TextExtractionMethodSchema,
       text: Type.String(),
@@ -164,19 +179,11 @@ export const TextExtractionResultSchema = Type.Union([
   Type.Object(
     {
       status: Type.Literal("uncertain"),
+      execution: AiExecutionSchema,
       document: DocumentReferenceSchema,
       method: TextExtractionMethodSchema,
       explanation: Type.String({ minLength: 1 }),
       alternatives: Type.Array(Type.String()),
-    },
-    { additionalProperties: false },
-  ),
-  Type.Object(
-    {
-      status: Type.Literal("technical_error"),
-      document: DocumentReferenceSchema,
-      method: TextExtractionMethodSchema,
-      error: CommonErrorSchema,
     },
     { additionalProperties: false },
   ),
@@ -228,5 +235,23 @@ function hasValidLocationForDocument(finding: Finding): boolean {
 }
 
 export function isFinding(value: unknown): value is Finding {
-  return Value.Check(FindingSchema, value) && hasValidLocationForDocument(value as Finding);
+  if (!Value.Check(FindingSchema, value)) return false;
+  const finding = value as Finding;
+  if (!hasValidLocationForDocument(finding)) return false;
+  if (finding.blocksSubmission && (finding.sourceType !== "deterministic_rule" || finding.status !== "issue")) return false;
+  if (finding.sourceType === "ai" && finding.aiExecution === undefined) return false;
+  if (finding.aiExecution && !isAiExecution(finding.aiExecution)) return false;
+  return true;
+}
+
+export function isAiExecution(value: unknown): value is AiExecution {
+  if (!Value.Check(AiExecutionSchema, value)) return false;
+  const execution = value as AiExecution;
+  if (execution.mode === "mock") return execution.isMock && execution.providerId !== null && execution.modelId !== null;
+  if (execution.mode === "disabled") return !execution.isMock && execution.providerId === null && execution.modelId === null && execution.modelVersion === null;
+  return !execution.isMock && execution.providerId !== null && execution.modelId !== null;
+}
+
+export function findingBlocksSubmission(finding: Finding, blockingRuleIds: readonly string[]): boolean {
+  return finding.sourceType === "deterministic_rule" && finding.status === "issue" && blockingRuleIds.includes(finding.ruleId);
 }

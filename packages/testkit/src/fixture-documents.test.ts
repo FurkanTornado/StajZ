@@ -30,6 +30,8 @@ describe("synthetic office document fixtures", () => {
           ruleVersion: "fixture-v1",
           document: record.document,
           status: "pass",
+          sourceType: "deterministic_rule",
+          blocksSubmission: false,
           explanation: "Sentetik belge konumu.",
           location: item.location,
         })).toBe(true);
