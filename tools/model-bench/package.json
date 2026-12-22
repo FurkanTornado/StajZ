@@ -1,0 +1,17 @@
+{
+  "name": "@stajz/model-bench",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Zero-dependency local model benchmark tool for StajZ (M01-W04-G12-P01).",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "model-bench": "./bin/bench.mjs"
+  },
+  "scripts": {
+    "bench": "node ./bin/bench.mjs",
+    "test": "node --test ./test/*.test.mjs"
+  }
+}
