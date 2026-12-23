@@ -56,6 +56,6 @@ export type Application = {
 };
 export type StatusEvent = {
   id: string; transitionId: string; fromStatus: ApplicationStatus | null; toStatus: ApplicationStatus;
-  actorRole: "student" | "commission" | "admin"; reason: string | null; createdAt: string;
+  actorRole: "student" | "commission" | "admin" | "system"; reason: string | null; createdAt: string;
 };
 export type Page<T> = { items: T[]; nextCursor: string | null; hasMore: boolean };

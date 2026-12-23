@@ -11,7 +11,7 @@ function mapVersion(row: Row): DocumentVersionRecord {
     departmentId: row.department_id, applicationDocumentType: row.application_document_type, documentType: row.document_type, versionNumber: row.version_number,
     storageObjectId: row.storage_object_id, bucket: row.bucket, storageKey: row.storage_key, sha256: row.sha256,
     mimeType: row.mime_type, byteSize: Number(row.byte_size), fileNameSafe: row.file_name_safe, scanStatus: row.scan_status,
-    isCurrent: row.is_current, createdAt: row.created_at.toISOString(), status: row.application_status,
+    isCurrent: row.is_current, createdAt: row.created_at.toISOString(), status: row.application_status, submittedAt: row.submitted_at?.toISOString() ?? null,
     ruleSetVersionId: row.rule_set_version_id, policyVersionId: row.policy_version_id };
 }
 type FindingFilter = { status?: string; sourceType?: string };
@@ -36,7 +36,7 @@ function mapFinding(row: Row, documentId: string, documentVersionId: string, rul
   return finding;
 }
 const VERSION_SELECT = `SELECT dv.id AS version_id,d.id AS document_id,d.application_id,d.application_document_type,
-  a.student_id,a.department_id,a.status AS application_status,a.rule_set_version_id,a.policy_version_id,
+  a.student_id,a.department_id,a.submitted_at,a.status AS application_status,a.rule_set_version_id,a.policy_version_id,
   dv.version_number,dv.storage_object_id,so.bucket,so.storage_key,dv.sha256,dv.mime_type,dv.byte_size,
   dv.file_name_safe,dv.scan_status,dv.document_type,dv.is_current,dv.created_at
   FROM document_versions dv JOIN documents d ON d.id=dv.document_id
@@ -64,18 +64,18 @@ export class PostgresDocumentsRepository implements DocumentRepository {
     return rows[0] ? mapVersion(rows[0]) : null;
   }
   async readiness(applicationId: string) { return (await this.readinessMany([applicationId])).get(applicationId) ?? emptyReadiness(); }
-  async analysisJobsForApplication(applicationId: string) {
-    const { rows } = await this.pool.query(`SELECT d.id AS document_id,dv.id AS document_version_id,ar.background_job_id,ar.status
+  async analysisJobsForApplication(applicationId: string, connection: Pool | PoolClient = this.pool) {
+    const { rows } = await connection.query(`SELECT d.id AS document_id,dv.id AS document_version_id,ar.background_job_id,ar.status
       FROM documents d JOIN document_versions dv ON dv.id=d.current_version_id AND dv.is_current
       LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id ORDER BY ax.run_number DESC LIMIT 1) ar ON true
       WHERE d.application_id=$1 ORDER BY d.application_document_type`, [applicationId]);
     return rows.filter(row => row.status).map(row => ({ documentId: row.document_id, documentVersionId: row.document_version_id,
       jobId: row.background_job_id ?? null, status: row.status, reused: true }));
   }
-  async readinessMany(applicationIds: readonly string[]) {
+  async readinessMany(applicationIds: readonly string[], connection: Pool | PoolClient = this.pool) {
     const result = new Map<string, any>();
     if (applicationIds.length === 0) return result;
-    const { rows } = await this.pool.query(`SELECT a.id AS application_id,
+    const { rows } = await connection.query(`SELECT a.id AS application_id,
       (SELECT count(*)::int FROM rule_set_document_types rdt WHERE rdt.rule_set_version_id=a.rule_set_version_id AND rdt.required
         AND NOT EXISTS (SELECT 1 FROM documents d JOIN document_versions dv ON dv.id=d.current_version_id AND dv.is_current
           WHERE d.application_id=a.id AND d.application_document_type=rdt.application_document_type AND dv.scan_status='clean')) AS missing_required,
@@ -99,7 +99,7 @@ export class PostgresDocumentsRepository implements DocumentRepository {
           count(*) FILTER (WHERE f.ai_execution IS NOT NULL AND f.status='issue') AS ai_count,
           count(*) FILTER (WHERE f.status='uncertain') AS uncertain_count,
           count(*) FILTER (WHERE f.status='technical_error' AND ar.status<>'failed')
-            + count(DISTINCT dv.id) FILTER (WHERE ar.status='failed') AS technical_count
+            + count(DISTINCT dv.id) FILTER (WHERE ar.status IN ('failed','cancelled')) AS technical_count
         FROM documents d JOIN document_versions dv ON dv.id=d.current_version_id AND dv.is_current
         JOIN analysis_runs ar ON ar.document_version_id=dv.id AND ar.is_latest_for_version
         LEFT JOIN findings f ON f.analysis_run_id=ar.id WHERE d.application_id=a.id
@@ -255,9 +255,9 @@ export class PostgresDocumentsTransaction implements DocumentTransaction {
   commitCleanup() { this.cleanups.length = 0; }
   async cleanupAfterRollback() { for (const cleanup of this.cleanups.reverse()) await cleanup().catch(() => undefined); }
   async application(id: string, lock = false) {
-    const { rows } = await this.client.query(`SELECT id,student_id,department_id,status,rule_set_version_id,policy_version_id FROM internship_applications WHERE id=$1${lock ? " FOR UPDATE" : ""}`, [id]);
+    const { rows } = await this.client.query(`SELECT id,student_id,department_id,status,submitted_at,rule_set_version_id,policy_version_id FROM internship_applications WHERE id=$1${lock ? " FOR UPDATE" : ""}`, [id]);
     const row = rows[0];
-    return row ? { id: row.id, studentId: row.student_id, departmentId: row.department_id, status: row.status, ruleSetVersionId: row.rule_set_version_id, policyVersionId: row.policy_version_id } : null;
+    return row ? { id: row.id, studentId: row.student_id, departmentId: row.department_id, status: row.status, submittedAt: row.submitted_at?.toISOString() ?? null, ruleSetVersionId: row.rule_set_version_id, policyVersionId: row.policy_version_id } : null;
   }
   async startAnalysis(versionId: string, forceRerun: boolean, reason?: string): Promise<any> {
     await this.client.query("SELECT id FROM document_versions WHERE id=$1 FOR UPDATE", [versionId]);
@@ -350,7 +350,8 @@ export class PostgresDocumentsTransaction implements DocumentTransaction {
   }
   async versionHistory(documentId: string) {
     const { rows } = await this.client.query(`SELECT d.id AS document_id,d.application_document_type,d.current_version_id,dv.id AS version_id,dv.version_number,dv.is_current,dv.sha256,dv.mime_type,dv.byte_size,dv.scan_status,dv.created_at,ar.id AS analysis_run_id,ar.status AS analysis_status,ar.ai_execution
-      FROM documents d JOIN document_versions dv ON dv.document_id=d.id LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id AND ax.is_latest_for_version ORDER BY ax.run_number DESC LIMIT 1) ar ON true
+      FROM documents d JOIN document_versions dv ON dv.document_id=d.id LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id
+        ORDER BY CASE WHEN ax.status IN ('queued','running') THEN 0 ELSE 1 END,ax.run_number DESC LIMIT 1) ar ON true
       WHERE d.id=$1 ORDER BY dv.version_number DESC`, [documentId]);
     const first = rows[0];
     if (!first) return null;

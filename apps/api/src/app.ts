@@ -206,6 +206,17 @@ export function buildApiApp(dependencies: ApiDependencies) {
     return { user: started.session.user, csrfToken: started.session.csrfToken };
   });
 
+  app.get("/api/v1/auth/session", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    try {
+      const session = await sessionService.authenticate(request.cookies[config.sessionCookieName], currentTime(dependencies));
+      return { session: { user: session.user, csrfToken: session.csrfToken } };
+    } catch (error) {
+      if (error instanceof IdentityFailure && error.statusCode === 401) return { session: null };
+      throw error;
+    }
+  });
+
   app.get("/api/v1/auth/me", {
     schema: { response: { 200: SessionResponseSchema, 401: ApiErrorResponseSchema } },
   }, async (request, reply) => {

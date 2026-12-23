@@ -218,7 +218,7 @@ describe("question classification & conflict detection", () => {
     expect(classifyQuestion("IME basvurusu nasil yapilir?")).toEqual({ kind: "out_of_scope", topicHint: "ime" });
     expect(classifyQuestion("isletmede mesleki egitim nedir?")).toEqual({ kind: "out_of_scope", topicHint: "ime" });
 
-    for (const question of ["Belgelerim tamam mı?", "BELGELERIM TAMAM MI?", "evraklarım tamam mı", "EVRAKLARIM TAMAM MI", "Belge kontrol listemi göster", "belge kontrol listemi goster"]) {
+    for (const question of ["Belgelerim tamam mı?", "Belgelerim hazır mı?", "BELGELERIM HAZIR MI?", "BELGELERIM TAMAM MI?", "evraklarım tamam mı", "EVRAKLARIM TAMAM MI", "Belge kontrol listemi göster", "belge kontrol listemi goster"]) {
       expect(classifyQuestion(question)).toEqual({ kind: "personal", subKind: "own_status" });
     }
     expect(classifyQuestion("Staj için hangi belgeler gerekli?")).toEqual({ kind: "internship_general" });

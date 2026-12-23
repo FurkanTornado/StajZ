@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { FormEvent, MouseEvent, ReactNode } from "react";
 import type { Role, ScenarioAccount, SessionResponse, SessionUser } from "@stajz/contracts";
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle } from "@stajz/ui";
+import { NotificationLink } from "./features/notifications/routes.js";
 import { featureRoutes } from "./features/index.js";
 import { canOpen, findRoute, usePathname } from "./routing.js";
 import { requestLogout, requestScenarioLogin } from "./session-client.js";
@@ -17,10 +18,10 @@ async function readApiError(response: Response): Promise<string> {
   }
 }
 
-async function readSession(path: string): Promise<SessionResponse> {
+async function readSession(path: string): Promise<SessionResponse | null> {
   const response = await fetch(path, { credentials: "include", cache: "no-store" });
   if (!response.ok) throw new Error(await readApiError(response));
-  return await response.json() as SessionResponse;
+  return (await response.json() as { session: SessionResponse | null }).session;
 }
 
 function roleLabel(role: Role): string {
@@ -168,11 +169,11 @@ function Shell({ user, pathname, navigate, onLogout, children }: ShellProps) {
 
   return (
     <div className="min-h-svh bg-background">
-      <a href="#icerik" className="sr-only focus:not-sr-only focus:block focus:p-3">İçeriğe geç</a>
+      <a href="#icerik" className="sr-only focus:not-sr-only focus:block focus:min-h-11 focus:p-3">İçeriğe geç</a>
       <header className="bg-primary text-primary-foreground">
         <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-8">
           <div className="flex min-w-0 items-center justify-between gap-4">
-            <a href="/" onClick={(event) => followLink(event, "/", navigate)} className="shrink-0 text-xl font-bold tracking-tight focus-visible:rounded-sm focus-visible:outline-accent">StajZ</a>
+            <a href="/" onClick={(event) => followLink(event, "/", navigate)} className="inline-flex min-h-11 min-w-11 shrink-0 items-center text-xl font-bold tracking-tight focus-visible:rounded-sm focus-visible:outline-accent">StajZ</a>
             <nav aria-label="Ana menü" className="flex flex-wrap">
               {links.map((link) => (
                 <a
@@ -185,6 +186,7 @@ function Shell({ user, pathname, navigate, onLogout, children }: ShellProps) {
                   {link.label}
                 </a>
               ))}
+              {user && <NotificationLink pathname={pathname} />}
             </nav>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-3 sm:border-0 sm:pt-0">
@@ -249,12 +251,12 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    void readSession("/api/v1/auth/me")
+    void readSession("/api/v1/auth/session")
       .then((session) => {
         if (!active) return;
-        setUser(session.user);
-        setCsrfToken(session.csrfToken);
-        setView("authenticated");
+        setUser(session?.user ?? null);
+        setCsrfToken(session?.csrfToken ?? null);
+        setView(session ? "authenticated" : "anonymous");
       })
       .catch(() => {
         if (active) setView("anonymous");

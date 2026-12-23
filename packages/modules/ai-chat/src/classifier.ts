@@ -55,7 +55,7 @@ const DIRECT_OWN_PERSONAL_PATTERNS: readonly RegExp[] = [
   unicodeWord("(?:incelendi|degerlendirildi|sonuclandi)\\s+mi"),
   unicodeWord("durumum(?:u|un|da|dan|a)?"),
   unicodeWord("eksiklerim(?:i|in|de|den|e)?"),
-  unicodeWord("(?:belgelerim|evraklarim)\\s+tamam\\s+mi"),
+  unicodeWord("(?:belgelerim|evraklarim)\\s+(?:tamam|hazir)\\s+mi"),
   unicodeWord("belge\\s+kontrol\\s+listemi\\s+goster"),
   unicodeWord("profilim(?:i|in|de|den|e)?"),
   unicodePrefix("(?:benim|kendi)\\s+(?:durum|eksik|profil|hesab|kayd|kayit)"),

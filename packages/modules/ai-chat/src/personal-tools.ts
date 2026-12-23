@@ -259,7 +259,7 @@ function formatApplicationStatusSummary(result: StudentApplicationStatusResult):
 
   const latest = result.applications[0]!;
   const parts: string[] = [
-    `Güncel başvurunuzun durumu: ${statusLabel(latest.status)} (${latest.internshipType}).`,
+    `Güncel başvurunuzun durumu: ${statusLabel(latest.status)} (${latest.internshipType === "zorunlu_yaz" ? "Zorunlu yaz stajı" : latest.internshipType}).`,
   ];
   if (latest.companyName !== null && latest.companyName.trim().length > 0) {
     parts.push(`Firma: ${latest.companyName}.`);

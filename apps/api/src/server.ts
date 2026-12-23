@@ -2,10 +2,13 @@ import "dotenv/config";
 import { createAppChatProviderFromEnv } from "@stajz/adapter-ai";
 import { PgBoss } from "pg-boss";
 import { createDocumentStorage, createMockMalwareScanner } from "@stajz/adapter-documents";
-import { createDatabase, DOCUMENT_ANALYSIS_QUEUE_OPTIONS, PgBossDocumentAnalysisQueue, PostgresDocumentsRepository, PostgresIdentityRepository } from "@stajz/postgres";
+import { createDatabase, DOCUMENT_ANALYSIS_QUEUE_OPTIONS, PgBossDocumentAnalysisQueue, PostgresDocumentsRepository, PostgresIdentityRepository, PostgresInternshipsTransaction } from "@stajz/postgres";
+import type { InternshipsTransaction } from "@stajz/internships";
 import { ScenarioIdentityProvider } from "@stajz/identity";
 import { buildApiApp } from "./app.js";
 import { readApiConfig } from "./config.js";
+import { createCommissionRoutes } from "./routes/commission.js";
+import { createNotificationRoutes } from "./routes/notifications.js";
 import { createChatRoutes } from "./routes/chat.js";
 import { createInternshipRoutes } from "./routes/internships.js";
 import { createDocumentRoutes } from "./routes/documents.js";
@@ -30,7 +33,15 @@ analysisBoss.on("error", (error: Error & { code?: string }) => {
 await analysisBoss.start();
 await analysisBoss.createQueue("document-analysis", DOCUMENT_ANALYSIS_QUEUE_OPTIONS);
 const analysisQueue = new PgBossDocumentAnalysisQueue(analysisBoss);
+function transactionClient(tx: InternshipsTransaction) {
+  if (!(tx instanceof PostgresInternshipsTransaction)) throw new Error("PostgreSQL transaction required");
+  return tx.client;
+}
 const evidence = {
+  readInTransaction: async (tx: InternshipsTransaction, id: string) =>
+    (await documentRepository.readinessMany([id],transactionClient(tx))).get(id)!,
+  analysisJobsInTransaction: (tx: InternshipsTransaction,id: string) =>
+    documentRepository.analysisJobsForApplication(id,transactionClient(tx)),
   read: (applicationId: string) => documentRepository.readiness(applicationId),
   readMany: (applicationIds: readonly string[]) => documentRepository.readinessMany(applicationIds),
   analysisJobs: (applicationId: string) => documentRepository.analysisJobsForApplication(applicationId),
@@ -41,6 +52,8 @@ const app = buildApiApp({
   identityProvider,
   routeModules: [
     createInternshipRoutes(database, evidence),
+    createCommissionRoutes(database),
+    createNotificationRoutes(database),
     createDocumentRoutes(database, { storage: documentStorage, ...(scanner ? { scanner } : {}), queue: analysisQueue }),
     createKnowledgeRoutes(database, { storage: documentStorage, ...(scanner ? { scanner } : {}) }),
     createChatRoutes(database, {

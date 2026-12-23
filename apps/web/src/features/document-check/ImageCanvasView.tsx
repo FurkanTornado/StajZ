@@ -170,7 +170,7 @@ export function ImageCanvasView({
                     aria-label={ariaLabel}
                     onClick={() => onActivateGroup(group)}
                     className={
-                      "pointer-events-auto absolute cursor-pointer rounded-xs border-2 text-left focus-visible:z-20 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-ring " +
+                      "marker-hit-area pointer-events-auto absolute cursor-pointer rounded-xs border-2 text-left focus-visible:z-20 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-ring " +
                       (isSelected ? "z-10" : "z-0") +
                       (reducedMotion ? "" : " transition-shadow duration-150")
                     }

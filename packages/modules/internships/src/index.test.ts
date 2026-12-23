@@ -56,7 +56,10 @@ describe("başvuru durumları", () => {
     const allowed: [ApplicationStatus | null, string, ApplicationStatus][] = [
       [null,"T00","TASLAK"],["TASLAK","T01","TASLAK"],["TASLAK","T02","GONDERILDI"],
       ["TASLAK","T03","IPTAL_EDILDI"],["DUZELTME_ISTENDI","T07","DUZELTME_ISTENDI"],
-      ["DUZELTME_ISTENDI","T08","GONDERILDI"],["DUZELTME_ISTENDI","T12","IPTAL_EDILDI"]];
+      ["DUZELTME_ISTENDI","T08","GONDERILDI"],["DUZELTME_ISTENDI","T12","IPTAL_EDILDI"],
+      ["GONDERILDI","T04","ON_INCELEMEDE"],["ON_INCELEMEDE","T05","KOMISYON_INCELEMESINDE"],
+      ["KOMISYON_INCELEMESINDE","T06","DUZELTME_ISTENDI"],["KOMISYON_INCELEMESINDE","T09","ONAYLANDI"],
+      ["KOMISYON_INCELEMESINDE","T10","REDDEDILDI"],["KOMISYON_INCELEMESINDE","T11","IPTAL_EDILDI"]];
     const statuses: (ApplicationStatus | null)[] = [null,"TASLAK","GONDERILDI","ON_INCELEMEDE",
       "KOMISYON_INCELEMESINDE","DUZELTME_ISTENDI","ONAYLANDI","REDDEDILDI","IPTAL_EDILDI"];
     for (const status of statuses) for (const id of ["T00","T01","T02","T03","T04","T05","T06","T07","T08","T09","T10","T11","T12","unknown"]) {

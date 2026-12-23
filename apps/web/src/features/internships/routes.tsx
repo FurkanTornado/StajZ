@@ -5,7 +5,7 @@ import type { FeatureRoute, PageContext } from "../../routing.js";
 type Summary = Pick<Application, "id" | "status" | "termId" | "departmentId" | "internshipType" | "updatedAt" | "version"> & {
   companyName: string | null; blockingIssuesCount: number; aiWarningsCount: number;
 };
-type Detail = Application & { deadlineSummary: DeadlineSummary; canSubmit: boolean; documentsSummary: unknown[] };
+type Detail = Application & { latestDecision?: { decisionType:string; reason:string; items:Array<{ note:string }> }; deadlineSummary: DeadlineSummary; canSubmit: boolean; documentsSummary: unknown[] };
 type UploadedVersion = { versionId: string; versionNumber: number; fileNameSafe: string; mimeType: string; byteSize: number; scanStatus: string; isCurrent: boolean; analysisStatus?: string; activeJobId?: string; createdAt: string };
 type ApplicationDocument = { documentId: string; applicationDocumentType: string; currentVersionId: string | null; versions: UploadedVersion[] };
 type DocumentTypePolicy = { applicationDocumentType: string; required: boolean; acceptedFormats: Array<"pdf" | "jpeg" | "png" | "docx" | "xlsx"> };
@@ -392,6 +392,11 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
   return <section className="mx-auto max-w-2xl space-y-5">
     <h1 className="text-3xl font-semibold">Başvuru ayrıntısı</h1>
     <p className="font-semibold">{statusLabels[app.status]}</p>
+    {app.latestDecision && <section className="space-y-2 rounded-xl border border-border bg-secondary p-4">
+      <h2 className="text-lg font-semibold">{app.latestDecision.decisionType === "revision" ? "Düzeltme isteği" : "Komisyon sonucu"}</h2>
+      <p>{app.latestDecision.reason}</p>
+      {app.latestDecision.items.length > 0 && <ul className="list-disc pl-5">{app.latestDecision.items.map((item,i) => <li key={i}>{item.note}</li>)}</ul>}
+    </section>}
     <dl className="space-y-3 rounded-xl border border-border p-5">
       <div><dt className="text-sm text-muted-foreground">Firma</dt><dd>{app.company?.name || "Girilmedi"}</dd></div>
       <div><dt className="text-sm text-muted-foreground">Başlangıç</dt><dd>{app.plannedStartDate ? dateLabel(app.plannedStartDate) : "Girilmedi"}</dd></div>

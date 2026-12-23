@@ -7,13 +7,13 @@ export class DocumentFailure extends Error {
 }
 export type DocumentActor = { userId: string; roles: readonly string[]; assignedDepartmentIds: readonly string[] };
 export type DocumentRecord = { id: string; applicationId: string; applicationDocumentType: string; currentVersionId: string | null };
-export type DocumentVersionRecord = { id: string; documentId: string; applicationId: string; studentId: string; departmentId: string; applicationDocumentType: string; documentType: DocumentType; versionNumber: number; storageObjectId: string; bucket: string; storageKey: string; sha256: string; mimeType: string; byteSize: number; fileNameSafe: string; scanStatus: string; isCurrent: boolean; createdAt: string; status: string; ruleSetVersionId: string; policyVersionId: string };
+export type DocumentVersionRecord = { id: string; documentId: string; applicationId: string; studentId: string; departmentId: string; applicationDocumentType: string; documentType: DocumentType; versionNumber: number; storageObjectId: string; bucket: string; storageKey: string; sha256: string; mimeType: string; byteSize: number; fileNameSafe: string; scanStatus: string; isCurrent: boolean; createdAt: string; status: string; submittedAt?: string | null; ruleSetVersionId: string; policyVersionId: string };
 export type DocumentTypePolicy = { applicationDocumentType: string; required: boolean; acceptedFormats: DocumentType[] };
 export type UploadDocumentInput = { applicationDocumentType: string; documentId?: string; filename: string; declaredMimeType?: string; bytes: Uint8Array };
 
 export interface DocumentTransaction {
   readonly client: { query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, any>[] }> };
-  application(id: string, lock?: boolean): Promise<{ id: string; studentId: string; departmentId: string; status: string; ruleSetVersionId: string; policyVersionId: string } | null>;
+  application(id: string, lock?: boolean): Promise<{ id: string; studentId: string; departmentId: string; status: string; submittedAt?: string | null; ruleSetVersionId: string; policyVersionId: string } | null>;
   policies(ruleSetVersionId: string): Promise<DocumentTypePolicy[]>;
   createVersion(input: { applicationId: string; applicationDocumentType: string; requestedDocumentId?: string; userId: string; type: DocumentType; filename: string; mimeType: string; bytes: Uint8Array; sha256: string; storage: DocumentStoragePort }): Promise<{ documentId: string; versionId: string; versionNumber: number; analysisRunId: string }>;
   documentsForApplication(applicationId: string): Promise<unknown[]>;
@@ -41,9 +41,9 @@ export interface DocumentRepository {
 export type AnalysisEnqueuePort = { enqueue(runId: string): Promise<string> };
 
 const MOCK_EXECUTION: AiExecution = { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-document-analysis", modelVersion: "mock-g09-v1", taskProfileId: "mock-document-analysis", taskProfileVersion: "1" };
-function canRead(actor: DocumentActor, app: { studentId: string; departmentId: string }): boolean {
+function canRead(actor: DocumentActor, app: { studentId: string; departmentId: string; status?: string; submittedAt?: string | null }): boolean {
   if (actor.roles.includes("admin")) throw new DocumentFailure(403, "FORBIDDEN", "Bu işlem yöneticilere açık değildir.");
-  return (actor.roles.includes("student") && actor.userId === app.studentId) || (actor.roles.includes("commission") && actor.assignedDepartmentIds.includes(app.departmentId));
+  return (actor.roles.includes("student") && actor.userId === app.studentId) || (actor.roles.includes("commission") && app.submittedAt != null && actor.assignedDepartmentIds.includes(app.departmentId));
 }
 
 export class DocumentsService {

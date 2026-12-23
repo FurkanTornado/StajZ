@@ -109,6 +109,14 @@ export class PostgresInternshipsTransaction implements InternshipsTransaction {
       AND ($4::uuid IS NULL OR (created_at,id) < (SELECT created_at,id FROM internship_applications WHERE id=$4 AND student_id=$1))\n      ORDER BY created_at DESC,id DESC LIMIT $5`, [userId,q.status ?? null,q.termId ?? null,cursorId(q.cursor),q.limit+1]);
     return page(rows.map(appRow),q.limit);
   }
+  async latestPublicDecision(id: string) {
+    const { rows } = await this.client.query(`SELECT d.id,d.decision_type,d.reason,d.created_at,
+      coalesce((SELECT json_agg(json_build_object('ruleId',i.rule_id,'documentVersionId',i.document_version_id,
+        'locationRef',i.location_ref,'note',i.note) ORDER BY i.id) FROM review_revision_items i WHERE i.decision_id=d.id),'[]'::json) AS items
+      FROM review_decisions d WHERE d.application_id=$1 ORDER BY d.created_at DESC,d.id DESC LIMIT 1`,[id]);
+    const d = rows[0];
+    return d ? { decisionId:d.id,decisionType:d.decision_type,reason:d.reason,items:d.items,createdAt:d.created_at } : null;
+  }
   async deadline(departmentId: string, termId: string): Promise<DeadlineSummary> {
     const { rows } = await this.client.query(`SELECT e.event_date::text AS event_date,e.is_published,e.source_ref FROM academic_calendar_events e
       JOIN academic_calendars c ON c.id=e.calendar_id WHERE c.department_id=$1 AND c.term_id=$2 AND e.event_type='application_deadline'`, [departmentId,termId]);

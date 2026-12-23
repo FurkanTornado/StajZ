@@ -52,7 +52,7 @@ export const sessions = pgTable("sessions", {
 export const auditEvents = pgTable("audit_events", {
   id: uuid("id").primaryKey(),
   actorUserId: uuid("actor_user_id").references(() => users.id, { onDelete: "restrict" }),
-  actorRole: identityRole("actor_role").notNull(),
+  actorRole: varchar("actor_role", { length: 20 }).$type<"student" | "commission" | "admin" | "system">().notNull(),
   action: varchar("action", { length: 100 }).notNull(),
   targetType: varchar("target_type", { length: 100 }).notNull(),
   targetId: varchar("target_id", { length: 200 }).notNull(),

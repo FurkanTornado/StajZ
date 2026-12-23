@@ -79,7 +79,7 @@ export function AdminAuditPanel() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusBadge>{auditTargetLabel(item.targetType)}</StatusBadge>
-                    <StatusBadge tone="neutral">{roleLabel(item.actorRole)}</StatusBadge>
+                    <StatusBadge tone="neutral">{item.actorRole === "system" ? "Sistem" : roleLabel(item.actorRole)}</StatusBadge>
                   </div>
                   <span className="text-[13px] text-muted-foreground">{formatDateTime(item.createdAt)}</span>
                 </div>

@@ -110,6 +110,19 @@ async function loginWithCsrf(app: ReturnType<typeof buildApiApp>, payload: Recor
 }
 
 describe("G06 identity HTTP foundation", () => {
+  it("returns a private session snapshot or an anonymous state without an error", async () => {
+    const repository = new MemoryIdentityRepository();
+    const app = buildApiApp({ config: makeConfig(), identityRepository: repository, identityProvider: providerFor(repository) });
+    try {
+      const anonymous = await app.inject({ method:"GET",url:"/api/v1/auth/session" });
+      expect(anonymous.statusCode).toBe(200);
+      expect(anonymous.headers["cache-control"]).toBe("no-store");
+      expect(anonymous.json()).toEqual({session:null});
+      const login = await loginWithCsrf(app,{accountHandle:"student-a"});
+      const session = await app.inject({method:"GET",url:"/api/v1/auth/session",headers:{cookie:cookieFrom(login.headers)}});
+      expect(session.json().session).toMatchObject({user:{id:identityA.id},csrfToken:expect.any(String)});
+    } finally { await app.close(); }
+  });
   it("keeps scenario listing and login closed by default", async () => {
     const repository = new MemoryIdentityRepository();
     const app = buildApiApp({ config: makeConfig({ demoScenariosEnabled: false }), identityRepository: repository, identityProvider: providerFor(repository) });

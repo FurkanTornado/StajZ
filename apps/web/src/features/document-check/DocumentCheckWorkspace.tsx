@@ -36,6 +36,8 @@ const DEFAULT_POLL_INTERVAL_MS = 2500;
 
 export interface DocumentCheckWorkspaceProps {
   readonly applicationId?: string;
+  readonly readOnly?: boolean;
+  readonly onRevisionFinding?: (finding: DocumentFindingItem, versionId: string) => void;
   readonly documentId: string;
   readonly client: DocumentCheckClient;
   readonly csrfToken: string | null;
@@ -119,6 +121,8 @@ function headingForErrorKind(kind: DocumentCheckErrorKind): string {
 
 export function DocumentCheckWorkspace({
   applicationId,
+  readOnly = false,
+  onRevisionFinding,
   documentId,
   client,
   csrfToken,
@@ -710,8 +714,8 @@ export function DocumentCheckWorkspace({
 
   return (
     <div className="space-y-5">
-      <header className="rounded-2xl bg-primary px-5 py-6 text-primary-foreground sm:px-8 sm:py-7">
-        <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-primary-foreground/80">
+      <header className={readOnly ? "rounded-xl border border-border bg-secondary px-5 py-4 text-foreground" : "rounded-2xl bg-primary px-5 py-6 text-primary-foreground sm:px-8 sm:py-7"}>
+        <div className={readOnly ? "flex flex-wrap items-center justify-between gap-3 text-[13px] text-muted-foreground" : "flex flex-wrap items-center justify-between gap-3 text-[13px] text-primary-foreground/80"}>
           <div className="flex flex-wrap items-center gap-2">
             {backHref !== undefined && (
               <>
@@ -725,16 +729,16 @@ export function DocumentCheckWorkspace({
                 <span aria-hidden="true">/</span>
               </>
             )}
-            <span className="font-semibold text-white">{versionsData.applicationDocumentType}</span>
+            <span className={readOnly ? "font-semibold" : "font-semibold text-white"}>{versionsData.applicationDocumentType}</span>
             {selectedVersionMeta?.fileNameSafe !== undefined && (
-              <span className="text-primary-foreground/75">· {selectedVersionMeta.fileNameSafe}</span>
+              <span className={readOnly ? "text-muted-foreground" : "text-primary-foreground/75"}>· {selectedVersionMeta.fileNameSafe}</span>
             )}
           </div>
 
           {(summary.hasMockAi || client.isMockClient) && (
             <span
               data-mock-badge="true"
-              className="rounded-md bg-white/15 px-2.5 py-1 text-[13px] font-semibold text-accent"
+              className={readOnly ? "rounded-md bg-background px-2.5 py-1 text-[13px] font-semibold text-foreground" : "rounded-md bg-white/15 px-2.5 py-1 text-[13px] font-semibold text-accent"}
             >
               {client.isMockClient ? "Örnek veri · Mock AI" : "Mock AI sonucu"}
             </span>
@@ -744,7 +748,7 @@ export function DocumentCheckWorkspace({
         <div className="mt-4 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
           <div className="min-w-0 space-y-2">
             <h1 className="text-2xl font-semibold tracking-tight sm:text-4xl">{heroHeading}</h1>
-            <p className="max-w-2xl text-sm leading-6 text-primary-foreground/85 sm:text-base">
+            <p className={readOnly ? "text-sm text-muted-foreground" : "max-w-2xl text-sm leading-6 text-primary-foreground/85 sm:text-base"}>
               {heroDescription}
             </p>
           </div>
@@ -760,7 +764,7 @@ export function DocumentCheckWorkspace({
                 Yeni sürüm yükle
               </a>
             )}
-            <button
+            {!readOnly && <button
               type="button"
               disabled={isAnalysisRunning || retryBusy || versionLoading}
               onClick={() => {
@@ -769,7 +773,7 @@ export function DocumentCheckWorkspace({
               className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-white/30 bg-transparent px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {retryBusy ? "Analiz başlatılıyor…" : "Yeniden analiz"}
-            </button>
+            </button>}
             {client.isMockClient ? (
               <button
                 type="button"
@@ -783,7 +787,7 @@ export function DocumentCheckWorkspace({
               <a
                 href={client.getDownloadUrl(selectedVersion.versionId)}
                 download={selectedVersionMeta?.fileNameSafe}
-                className="inline-flex min-h-11 items-center justify-center rounded-lg border border-white/30 bg-transparent px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10"
+                className={readOnly ? "inline-flex min-h-11 items-center justify-center rounded-lg border border-border px-4 py-2.5 text-sm font-semibold" : "inline-flex min-h-11 items-center justify-center rounded-lg border border-white/30 bg-transparent px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10"}
               >
                 Dosyayı indir
               </a>
@@ -791,9 +795,9 @@ export function DocumentCheckWorkspace({
           </div>
         </div>
 
-        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-4">
+        <div className={readOnly ? "mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4" : "mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-4"}>
           <div className="flex flex-wrap items-center gap-3">
-            <label htmlFor="document-version-select" className="text-sm font-semibold text-white">
+            <label htmlFor="document-version-select" className={readOnly ? "text-sm font-semibold" : "text-sm font-semibold text-white"}>
               Belge sürümü
             </label>
             <select
@@ -812,19 +816,19 @@ export function DocumentCheckWorkspace({
 
           {!isAnalysisRunning && !isAnalysisFailed && versionError === null && (
             <div className="flex flex-wrap gap-2 text-[13px] font-semibold">
-              <span className="rounded-md bg-white/15 px-2.5 py-1 text-white">
+              <span className={readOnly ? "rounded-md bg-background px-2.5 py-1 text-foreground" : "rounded-md bg-white/15 px-2.5 py-1 text-white"}>
                 Kesin eksik: {summary.blockingCount}
               </span>
-              <span className="rounded-md bg-white/15 px-2.5 py-1 text-white">
+              <span className={readOnly ? "rounded-md bg-background px-2.5 py-1 text-foreground" : "rounded-md bg-white/15 px-2.5 py-1 text-white"}>
                 Komisyon bakacak: {summary.reviewCount}
               </span>
               {summary.passCount > 0 && (
-                <span className="rounded-md bg-white/15 px-2.5 py-1 text-white">
+                <span className={readOnly ? "rounded-md bg-background px-2.5 py-1 text-foreground" : "rounded-md bg-white/15 px-2.5 py-1 text-white"}>
                   Geçerli: {summary.passCount}
                 </span>
               )}
               {summary.technicalErrorCount > 0 && (
-                <span className="rounded-md bg-white/15 px-2.5 py-1 text-accent">
+                <span className={readOnly ? "rounded-md bg-background px-2.5 py-1 text-foreground" : "rounded-md bg-white/15 px-2.5 py-1 text-accent"}>
                   Teknik hata: {summary.technicalErrorCount}
                 </span>
               )}
@@ -921,6 +925,9 @@ export function DocumentCheckWorkspace({
           </section>
 
           <div className="min-w-0 border-t border-border bg-background p-4 sm:p-5 lg:border-t-0 lg:border-l">
+            {onRevisionFinding && selectedFinding && !isOldVersion && <button type="button"
+              className="mb-4 min-h-11 w-full rounded-lg border border-border bg-secondary px-3 font-semibold"
+              onClick={() => onRevisionFinding(selectedFinding, selectedVersion.versionId)}>Düzeltme maddesine ekle</button>}
             {versionLoading ? (
               <p role="status" className="text-sm text-muted-foreground">
                 Bulgular hazırlanıyor…
@@ -969,7 +976,7 @@ export function DocumentCheckWorkspace({
                   </p>
                 )}
 
-                <Button
+                {!readOnly && <Button
                   variant="default"
                   className="w-full"
                   disabled={retryBusy}
@@ -978,7 +985,7 @@ export function DocumentCheckWorkspace({
                   }}
                 >
                   {retryBusy ? "Analiz başlatılıyor…" : "Yeniden analiz et"}
-                </Button>
+                </Button>}
 
                 {findings.length > 0 && (
                   <div className="border-t border-border pt-4">

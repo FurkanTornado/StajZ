@@ -513,7 +513,7 @@ export type ActivateRuleProfileResponse = Static<typeof ActivateRuleProfileRespo
 export const AuditEventItemSchema = Type.Object({
   id: UuidSchema,
   actorUserId: NullableUuidSchema,
-  actorRole: LocalRoleSchema,
+  actorRole: Type.Union([LocalRoleSchema, Type.Literal("system")]),
   action: Type.String({ minLength: 1 }),
   targetType: Type.String({ minLength: 1 }),
   targetId: Type.String({ minLength: 1 }),

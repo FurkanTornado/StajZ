@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ActorContext } from "@stajz/identity";
-import { authorizeField, authorizeRecord, requireRole, type PolicyDecision } from "@stajz/identity";
+import { authorizeRecord, requireRole, type PolicyDecision } from "@stajz/identity";
 import type { Application, ApplicationStatus, CompanyDraft, CreateApplication, DeadlineSummary, Page, StatusEvent, StudentProfile, UpdateApplication, UpdateProfile } from "@stajz/contracts";
 
 export class InternshipFailure extends Error {
@@ -15,6 +15,8 @@ export type DocumentReadiness = {
 export type SubmissionAnalysisJob = { documentId: string; documentVersionId: string; jobId: string | null; status: string; reused: boolean };
 export interface SubmissionEvidencePort {
   read(applicationId: string): Promise<DocumentReadiness>;
+  readInTransaction?(tx: InternshipsTransaction, applicationId: string): Promise<DocumentReadiness>;
+  analysisJobsInTransaction?(tx: InternshipsTransaction, applicationId: string): Promise<SubmissionAnalysisJob[]>;
   readMany?(applicationIds: readonly string[]): Promise<Map<string, DocumentReadiness>>;
   analysisJobs?(applicationId: string): Promise<SubmissionAnalysisJob[]>;
 }
@@ -34,7 +36,7 @@ export function canSubmitApplication(
   return ["TASLAK", "DUZELTME_ISTENDI"].includes(application.status) && evidence.documentsReady && !evidence.blocksSubmission &&
     !!application.company?.name?.trim() && !!application.plannedStartDate && !!application.plannedEndDate;
 }
-export type EventInput = Omit<StatusEvent, "createdAt"> & { applicationId: string; actorUserId: string };
+export type EventInput = Omit<StatusEvent, "createdAt"> & { applicationId: string; actorUserId: string | null };
 export type ListQuery = { limit: number; cursor?: string; status?: ApplicationStatus; termId?: string };
 export interface InternshipsTransaction {
   profile(userId: string): Promise<StudentProfile | null>;
@@ -48,6 +50,7 @@ export interface InternshipsTransaction {
   events(id: string, query: ListQuery): Promise<Page<StatusEvent>>;
   list(userId: string, query: ListQuery): Promise<Page<Application>>;
   deadline(departmentId: string, termId: string): Promise<DeadlineSummary>;
+  latestPublicDecision?(id: string): Promise<unknown>;
   audit(actor: ActorContext, action: string, application: Application, requestId: string): Promise<void>;
 }
 export interface InternshipsRepository {
@@ -57,6 +60,12 @@ const transitions: Record<string, { from: ApplicationStatus | null; to: Applicat
   T00: { from: null, to: "TASLAK" },
   T01: { from: "TASLAK", to: "TASLAK" },
   T02: { from: "TASLAK", to: "GONDERILDI" },
+  T04: { from: "GONDERILDI", to: "ON_INCELEMEDE" },
+  T05: { from: "ON_INCELEMEDE", to: "KOMISYON_INCELEMESINDE" },
+  T06: { from: "KOMISYON_INCELEMESINDE", to: "DUZELTME_ISTENDI" },
+  T09: { from: "KOMISYON_INCELEMESINDE", to: "ONAYLANDI" },
+  T10: { from: "KOMISYON_INCELEMESINDE", to: "REDDEDILDI" },
+  T11: { from: "KOMISYON_INCELEMESINDE", to: "IPTAL_EDILDI" },
   T03: { from: "TASLAK", to: "IPTAL_EDILDI" },
   T07: { from: "DUZELTME_ISTENDI", to: "DUZELTME_ISTENDI" },
   T08: { from: "DUZELTME_ISTENDI", to: "GONDERILDI" },
@@ -141,14 +150,13 @@ export class InternshipsService {
     if (!owner && !commission) return notFound();
     policy(authorizeRecord({ ...actor, roles: owner ? ["student"] : ["commission"] }, { ownerUserId: app.studentId, departmentId: app.departmentId }));
     const profile = await tx.profile(app.studentId);
-    const evidence = await this.evidence.read(id);
+    const evidence = this.evidence.readInTransaction ? await this.evidence.readInTransaction(tx,id) : await this.evidence.read(id);
     const deadlineSummary = await tx.deadline(app.departmentId, app.termId);
     const workflowSteps = ["Bilgiler", "Belgeler", "Ön kontrol", "Komisyon", "Sonuç"];
-    // Gizli alan yalnız yetkili komisyona açılabilir; bu fazda kayıtlı gizli not yoktur.
-    authorizeField(actor, "internalNote", { departmentId: app.departmentId });
+    const latestDecision = await tx.latestPublicDecision?.(id);
     const { studentId: _studentId, ...visible } = app;
     return { ...visible, plannedDates: { startDate: app.plannedStartDate, endDate: app.plannedEndDate }, studentSummary: profile ? { fullName: profile.fullName, studentNumber: profile.studentNumber } : null,
-      workflowSteps, deadlineSummary, ...evidence,
+      workflowSteps, deadlineSummary, ...(latestDecision ? { latestDecision } : {}), ...evidence,
       canSubmit: canSubmitApplication(app, evidence) };
   }
   async update(tx: InternshipsTransaction, actor: ActorContext, id: string, input: UpdateApplication) {
@@ -175,7 +183,7 @@ export class InternshipsService {
     ];
     if (missing.length) throw new InternshipFailure(422, "INVALID_FIELDS", "Zorunlu alanları doldurun.", missing);
     validateDates(app);
-    const evidence = await this.evidence.read(id);
+    const evidence = this.evidence.readInTransaction ? await this.evidence.readInTransaction(tx,id) : await this.evidence.read(id);
     if (!evidence.documentsReady) throw new InternshipFailure(422, "DOCUMENTS_REQUIRED", "Zorunlu belgeler henüz yok.");
     if (evidence.blocksSubmission) throw new InternshipFailure(422, "SUBMISSION_BLOCKED", "Kesin eksikleri düzeltin.");
     const time = this.now().toISOString();
@@ -184,7 +192,8 @@ export class InternshipsService {
     if (!await tx.updateApplication(next, app.version)) version(0, app.version);
     await record(tx, actor, next, transitionId, app.status, studentNote);
     await tx.audit(actor, "application.submitted", next, requestId);
-    const analysisJobs = this.evidence.analysisJobs ? await this.evidence.analysisJobs(id) : [];
+    const analysisJobs = this.evidence.analysisJobsInTransaction ? await this.evidence.analysisJobsInTransaction(tx,id) :
+      this.evidence.analysisJobs ? await this.evidence.analysisJobs(id) : [];
     return { id, status, version: next.version, analysisJobs, aiWarningsCount: evidence.aiWarningsCount,
       uncertainCount: evidence.uncertainCount, technicalErrorCount: evidence.technicalErrorCount, submittedAt: time };
   }
