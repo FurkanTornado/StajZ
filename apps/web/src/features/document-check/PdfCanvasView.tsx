@@ -1,3 +1,4 @@
+import { useMarkerHitAreas } from "./marker-hit-area.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { GlobalWorkerOptions, getDocument, VerbosityLevel } from "pdfjs-dist";
 import type { PDFDocumentProxy } from "pdfjs-dist/types/src/display/api.js";
@@ -56,6 +57,7 @@ function PdfPageCanvas({
   registerPageRef,
   onActivateGroup,
 }: PdfPageCanvasProps) {
+  const hitAreaRef = useMarkerHitAreas();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [renderError, setRenderError] = useState<string | null>(null);
 
@@ -148,7 +150,7 @@ function PdfPageCanvas({
           )}
 
           {/* Katman doğrudan canvas sınırına yapışır; yakınlaştırma/döndürmede kayma olmaz. */}
-          <div className="pointer-events-none absolute inset-0" data-pdf-overlay={meta.pageNumber}>
+          <div ref={hitAreaRef} className="pointer-events-none absolute inset-0" data-pdf-overlay={meta.pageNumber}>
             {groups.map((group) => {
               if (group.location.kind !== "page_region") return null;
               const box = pageRegionToPercentBox(group.location);

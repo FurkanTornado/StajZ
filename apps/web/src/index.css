@@ -21,13 +21,8 @@ a { color: inherit; }
 :focus-visible { outline: 3px solid var(--ring); outline-offset: 3px; }
 ::selection { background: var(--accent); color: var(--accent-foreground); }
 
-/* Belge işaretinin görünür sınırını değiştirmeden dokunma alanını genişlet. */
 .marker-hit-area::before {
   content: "";
   position: absolute;
-  width: max(100%, 44px);
-  height: max(100%, 44px);
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
+  inset: calc(-1 * var(--marker-hit-y, 0px)) calc(-1 * var(--marker-hit-x, 0px));
 }

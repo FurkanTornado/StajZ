@@ -2,7 +2,7 @@ import "dotenv/config";
 import { PgBoss } from "pg-boss";
 import { createDocumentStorage } from "@stajz/adapter-documents";
 import { createMockAiTaskProfiles, createMockOcrPort, createMockStructuredExtractionPort, createMockVisionReviewPort, verifyDocument } from "@stajz/documents";
-import { createDatabase, DOCUMENT_ANALYSIS_QUEUE_OPTIONS, DOCUMENT_ANALYSIS_RETRY_LIMIT, PostgresDocumentsRepository, reconcileApplications, PgBossDocumentAnalysisQueue } from "@stajz/postgres";
+import { createDatabase, connectAnalysisLease, DOCUMENT_ANALYSIS_QUEUE_OPTIONS, DOCUMENT_ANALYSIS_RETRY_LIMIT, PostgresDocumentsRepository, reconcileApplications, PgBossDocumentAnalysisQueue } from "@stajz/postgres";
 import type { DocumentType } from "@stajz/contracts";
 import { isPermanentAnalysisError } from "./analysis-errors.js";
 
@@ -24,17 +24,19 @@ await boss.work<{ analysisRunId: string }>("document-analysis", { batchSize: 1 }
   const runId = job.data.analysisRunId as string | undefined;
   if (!runId) return;
   // Bağlantı kapanınca kilit de kalkar; başka worker yalnız sahipsiz işi alır.
-  const lease = await pool.connect();
+  const connection = await connectAnalysisLease(pool);
+  const lease = connection.client;
   const lockKey = "document-analysis:" + runId;
   try {
     const acquired = await lease.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked",[lockKey]);
     if (!acquired.rows[0]?.locked) throw new Error("Analiz başka worker tarafından yürütülüyor.");
-    if (!(await repository.beginAnalysis(runId, job.id))) return;
+    const attempt = await repository.beginAnalysisAttempt(runId, job.id);
+    if (!attempt) return;
     try {
       const input = await repository.analysisInput(runId);
-      if (!input) { await repository.failAnalysis(runId, "Analiz kaydı bulunamadı.", false); return; }
+      if (!input) { await repository.failAnalysis(runId, "Analiz kaydı bulunamadı.", false, attempt); return; }
       if (input.application_document_type !== "EK-1") {
-        await repository.completeAnalysis(runId, [], false);
+        await repository.completeAnalysis(runId, [], false, attempt);
         return;
       }
       const bytes = await storage.get({ bucket: input.bucket, key: input.storage_key });
@@ -56,23 +58,22 @@ await boss.work<{ analysisRunId: string }>("document-analysis", { batchSize: 1 }
         ai: { profiles, ocr: createMockOcrPort(), extraction: createMockStructuredExtractionPort(), vision: createMockVisionReviewPort() },
       });
       if (result.outcome === "rejected") {
-        await repository.failAnalysis(runId, "Belge güvenli okuyucuda doğrulanamadı.", false);
+        await repository.failAnalysis(runId, "Belge güvenli okuyucuda doğrulanamadı.", false, attempt);
         return;
       }
-      await repository.completeAnalysis(runId, result.findings, result.summary.requiresHumanReview);
+      await repository.completeAnalysis(runId, result.findings, result.summary.requiresHumanReview, attempt);
     } catch (error) {
       const permanent = isPermanentAnalysisError(error);
-      await repository.failAnalysis(runId, "Belge analizi teknik nedenle tamamlanamadı.", !permanent && job.retryCount < DOCUMENT_ANALYSIS_RETRY_LIMIT);
+      await repository.failAnalysis(runId, "Belge analizi teknik nedenle tamamlanamadı.", !permanent && job.retryCount < DOCUMENT_ANALYSIS_RETRY_LIMIT, attempt);
       if (permanent) return;
       throw new Error("Belge analizi teknik nedenle tamamlanamadı.");
     }
   } finally {
-    await lease.query("SELECT pg_advisory_unlock(hashtextextended($1,0))",[lockKey]).catch(() => undefined);
-    lease.release();
+    await connection.release(lockKey);
   }
 });
 
-const queue = new PgBossDocumentAnalysisQueue(boss);
+const queue = new PgBossDocumentAnalysisQueue(boss, pool);
 let reconciling = false;
 async function reconcile() {
   if (reconciling) return;
@@ -80,12 +81,13 @@ async function reconcile() {
   try {
     const running = await pool.query("SELECT id,background_job_id FROM analysis_runs WHERE status='running'");
     for (const run of running.rows) {
-      const lease = await pool.connect();
-      const key = "document-analysis:" + run.id;
       try {
-        const lock = await lease.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked",[key]);
-        if (!lock.rows[0]?.locked) continue;
+        const connection = await connectAnalysisLease(pool);
+        const lease = connection.client;
+        const key = "document-analysis:" + run.id;
         try {
+          const lock = await lease.query("SELECT pg_try_advisory_lock(hashtextextended($1,0)) AS locked",[key]);
+          if (!lock.rows[0]?.locked) continue;
           const job = run.background_job_id ? await boss.getJobById("document-analysis",run.background_job_id) : null;
           if (job?.state === "active") {
             await boss.fail("document-analysis",run.background_job_id,{ reason:"worker_restarted" });
@@ -95,15 +97,19 @@ async function reconcile() {
           } else if (job.state === "created" || job.state === "retry") {
             await repository.failAnalysis(run.id,"Analiz yeniden başlatılacak.",true);
           }
-        } finally { await lease.query("SELECT pg_advisory_unlock(hashtextextended($1,0))",[key]); }
-      } finally { lease.release(); }
+        } finally { await connection.release(key); }
+      } catch (error) {
+        const e = error as NodeJS.ErrnoException;
+        console.error(JSON.stringify({ event:"analysis_reconcile_retry", runId:run.id, errorName:e.name || "Error", errorCode:e.code ?? "unknown" }));
+      }
     }
     for (const runId of await reconcileApplications(pool)) {
       try {
         const jobId = await queue.enqueue(runId);
         await repository.markAnalysisQueued(runId, jobId);
-      } catch {
-        console.error(JSON.stringify({ event: "analysis_enqueue_retry" }));
+      } catch (error) {
+        const e = error as NodeJS.ErrnoException;
+        console.error(JSON.stringify({ event: "analysis_enqueue_retry", runId, errorName:e.name || "Error", errorCode:e.code ?? "unknown" }));
       }
     }
   } catch {

@@ -193,13 +193,18 @@ export class PostgresDocumentsRepository implements DocumentRepository {
       WHERE id=$1 AND (status='queued' OR (status='running' AND background_job_id=$2))`, [runId,jobId]);
     return result.rowCount === 1;
   }
-  async completeAnalysis(runId: string, findings: readonly Finding[], requiresHumanReview: boolean): Promise<void> {
+  async beginAnalysisAttempt(runId: string, jobId: string): Promise<string | null> {
+    const result = await this.pool.query(`UPDATE analysis_runs SET status='running',started_at=clock_timestamp(),background_job_id=$2
+      WHERE id=$1 AND status IN ('queued','running') RETURNING started_at::text AS attempt`, [runId,jobId]);
+    return result.rows[0]?.attempt ?? null;
+  }
+  async completeAnalysis(runId: string, findings: readonly Finding[], requiresHumanReview: boolean, attempt?: string): Promise<void> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      const selected = await client.query("SELECT status,document_version_id FROM analysis_runs WHERE id=$1 FOR UPDATE", [runId]);
+      const selected = await client.query("SELECT status,document_version_id,started_at::text AS attempt FROM analysis_runs WHERE id=$1 FOR UPDATE", [runId]);
       const run = selected.rows[0];
-      if (!run || run.status === "completed") { await client.query("COMMIT"); return; }
+      if (!run || run.status === "completed" || (attempt && run.attempt !== attempt)) { await client.query("COMMIT"); return; }
       for (const finding of findings) {
         const locationId = randomUUID();
         await client.query("INSERT INTO evidence_locations(id,document_version_id,kind,location_json) VALUES($1,$2,$3,$4::jsonb)", [locationId,run.document_version_id,finding.location.kind,JSON.stringify(finding.location)]);
@@ -215,13 +220,13 @@ export class PostgresDocumentsRepository implements DocumentRepository {
     } catch (error) { await client.query("ROLLBACK"); throw error; }
     finally { client.release(); }
   }
-  async failAnalysis(runId: string, message: string, retry = false): Promise<void> {
+  async failAnalysis(runId: string, message: string, retry = false, attempt?: string): Promise<void> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
-      const { rows } = await client.query("SELECT status,document_version_id,ai_execution FROM analysis_runs WHERE id=$1 FOR UPDATE", [runId]);
+      const { rows } = await client.query("SELECT status,document_version_id,ai_execution,started_at::text AS attempt FROM analysis_runs WHERE id=$1 FOR UPDATE", [runId]);
       const run = rows[0];
-      if (!run || run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
+      if (!run || (attempt && run.attempt !== attempt) || run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
         await client.query("COMMIT");
         return;
       }

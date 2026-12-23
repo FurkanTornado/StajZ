@@ -1,3 +1,4 @@
+import { commissionFormState } from "./form-state.js";
 import { useEffect, useState, type FormEvent } from "react";
 import type { FeatureRoute, PageContext } from "../../routing.js";
 import { api, ApiError, refreshNotifications } from "../notifications/api.js";
@@ -98,6 +99,8 @@ function Review({ params,csrfToken,navigate }: PageContext) {
     const [d,h,e] = await Promise.all([api<Detail>("/applications/"+id),api<{items:Decision[]}>("/commission/applications/"+id+"/decisions"),
       api<{items:Event[]}>("/applications/"+id+"/events")]);
     setDetail(d); setDecisions(h.items); setEvents(e.items);
+    setKind(old => commissionFormState(d.status,old,[],[]).kind);
+    setItems(old => commissionFormState(d.status,"revision",old,d.documentsSummary.map(x => x.currentVersionId)).items);
     setDoc(old => d.documentsSummary.some(x => x.documentId === old) ? old : d.documentsSummary[0]?.documentId ?? "");
   }
   useEffect(() => { void load().catch(e => setError(e.message)); },[id]);
@@ -111,6 +114,7 @@ function Review({ params,csrfToken,navigate }: PageContext) {
     catch (e) { setError(e instanceof Error ? e.message : "Veri yüklenemedi."); }
   }
   function addFinding(f:DocumentFindingItem,versionId:string) {
+    if (!canDecide) return;
     setKind("revision");
     const item = { ruleId:f.ruleId,documentVersionId:versionId,locationRef:f.location,note:f.recommendedAction || f.summary };
     setItems(old => [...old.filter(i => i.note.trim() || i.ruleId),item]);

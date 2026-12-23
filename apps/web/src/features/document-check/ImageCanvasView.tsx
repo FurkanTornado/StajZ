@@ -1,3 +1,4 @@
+import { useMarkerHitAreas } from "./marker-hit-area.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   formatLocationLabel,
@@ -36,6 +37,7 @@ export function ImageCanvasView({
 }: ImageCanvasViewProps) {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [zoomIndex, setZoomIndex] = useState(1);
+  const hitAreaRef = useMarkerHitAreas();
   const markerRefs = useRef(new Map<string, HTMLButtonElement | null>());
   const zoom = ZOOM_STEPS[zoomIndex] ?? 1;
 
@@ -146,7 +148,7 @@ export function ImageCanvasView({
               className="block h-full w-full select-none object-fill"
               draggable={false}
             />
-            <div className="pointer-events-none absolute inset-0" data-image-overlay="1">
+            <div ref={hitAreaRef} className="pointer-events-none absolute inset-0" data-image-overlay="1">
               {page1Groups.map((group) => {
                 if (group.location.kind !== "page_region") return null;
                 const box = pageRegionToPercentBox(group.location);

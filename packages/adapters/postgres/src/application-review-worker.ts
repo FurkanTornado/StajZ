@@ -52,8 +52,9 @@ export async function reconcileApplications(pool: Pool): Promise<string[]> {
       }
       await client.query("COMMIT");
     } catch (error) {
-      await client.query("ROLLBACK");
-      throw error;
+      await client.query("ROLLBACK").catch(() => undefined);
+      const e = error as NodeJS.ErrnoException;
+      console.error(JSON.stringify({ event:"application_reconcile_retry", applicationId:id, errorName:e.name || "Error", errorCode:e.code ?? "unknown" }));
     } finally { client.release(); }
   }
   const pending = await pool.query(`SELECT ar.id FROM analysis_runs ar

@@ -2,9 +2,10 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { LocalDocumentStorage } from "@stajz/adapter-documents";
-import { createDatabase, PostgresDocumentsRepository, PostgresIdentityRepository, reconcileApplications } from "@stajz/postgres";
+import { createDatabase, PostgresDocumentsRepository, PostgresIdentityRepository, reconcileApplications, PgBossDocumentAnalysisQueue } from "@stajz/postgres";
 import { ScenarioIdentityProvider } from "@stajz/identity";
 import { buildSyntheticPdf } from "../../../../packages/adapters/documents/src/test-helpers.js";
+import { PgBoss } from "pg-boss";
 import { describe, expect, it } from "vitest";
 import { buildApiApp } from "../app.js";
 import { createInternshipRoutes } from "./internships.js";
@@ -69,22 +70,80 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("komisyon ve bildirimler Postgre
       const second = await upload("DESTEKLEYICI");
       const submitted = await call("POST",base+"/submit",student,{expectedVersion:1,acknowledgeAiWarnings:true},randomUUID());
       expect(submitted.statusCode,submitted.body).toBe(200);
+      const boss = new PgBoss({ connectionString:process.env.TEST_DATABASE_URL! });
+      boss.on("error", () => {});
+      await boss.start();
+      try {
+        await boss.createQueue("document-analysis");
+        const queue = new PgBossDocumentAnalysisQueue(boss,db.pool);
+        const jobs = await Promise.all(Array.from({length:8},() => queue.enqueue(first.analysisRunId)));
+        expect(new Set(jobs).size).toBe(1);
+        expect((await db.pool.query("SELECT count(*)::int AS n FROM pgboss.job WHERE singleton_key=$1 AND state IN ('created','retry','active')",[first.analysisRunId])).rows[0].n).toBe(1);
+        for (const state of ["retry","active","created"]) {
+          await db.pool.query("UPDATE pgboss.job SET state=$2 WHERE id=$1",[jobs[0],state]);
+          expect(await queue.enqueue(first.analysisRunId)).toBe(jobs[0]);
+        }
+        await db.pool.query("UPDATE pgboss.job SET state='cancelled' WHERE id=$1",[jobs[0]]);
+        expect(await queue.enqueue(first.analysisRunId)).not.toBe(jobs[0]);
+        await db.pool.query(`CREATE FUNCTION g09_fail_t04() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+          IF NEW.application_id='${id}'::uuid AND NEW.transition_id='T04' THEN RAISE EXCEPTION 'synthetic'; END IF; RETURN NEW; END $$`);
+        await db.pool.query("CREATE TRIGGER g09_fail_t04 BEFORE INSERT ON application_status_events FOR EACH ROW EXECUTE FUNCTION g09_fail_t04()");
+        try {
+          await reconcileApplications(db.pool);
+          expect((await db.pool.query("SELECT status FROM internship_applications WHERE id=$1",[id])).rows[0].status).toBe("GONDERILDI");
+        } finally {
+          await db.pool.query("DROP TRIGGER g09_fail_t04 ON application_status_events");
+          await db.pool.query("DROP FUNCTION g09_fail_t04()");
+        }
+      } finally { await boss.stop(); }
       await reconcileApplications(db.pool);
       const state = async () => (await db.pool.query("SELECT status,version FROM internship_applications WHERE id=$1",[id])).rows[0] as {status:string;version:number};
       expect((await state()).status).toBe("ON_INCELEMEDE");
-      await docs.beginAnalysis(first.analysisRunId,first.analysisJobId);
+      const attempt1 = await docs.beginAnalysisAttempt(first.analysisRunId,first.analysisJobId);
+      const attempt2 = await docs.beginAnalysisAttempt(first.analysisRunId,first.analysisJobId);
+      expect(attempt1).not.toBe(attempt2);
+      await docs.failAnalysis(first.analysisRunId,"Eski çalışma",false,attempt1!);
+      await docs.completeAnalysis(first.analysisRunId,[],false,attempt1!);
+      expect((await db.pool.query("SELECT status FROM analysis_runs WHERE id=$1",[first.analysisRunId])).rows[0].status).toBe("running");
       await docs.completeAnalysis(first.analysisRunId,[{id:randomUUID(),ruleId:"AI-WARN",ruleVersion:"1",
         document:{id:first.documentId,type:"pdf",version:2},status:"issue",sourceType:"ai",blocksSubmission:false,
-        explanation:"Sentetik uyarı",location:{kind:"document"}}],true);
+        explanation:"Sentetik uyarı",location:{kind:"document"}},{id:randomUUID(),ruleId:"AI-UNCERTAIN",ruleVersion:"1",
+        document:{id:first.documentId,type:"pdf",version:2},status:"uncertain",sourceType:"ai",blocksSubmission:false,
+        explanation:"Sentetik belirsiz",location:{kind:"document"}}],true,attempt2!);
       await docs.beginAnalysis(second.analysisRunId,second.analysisJobId);
       await docs.beginAnalysis(old.analysisRunId,old.analysisJobId);
       await docs.completeAnalysis(old.analysisRunId,[],false);
       await reconcileApplications(db.pool);
       expect((await state()).status).toBe("ON_INCELEMEDE");
       await docs.failAnalysis(second.analysisRunId,"Sentetik teknik hata");
+      const otherDraft = await call("POST","/applications",studentB,{termId:"00000000-0000-4000-8000-000000000701",
+        internshipType:"zorunlu_yaz",companyDraft:{name:"Sentetik diğer "+randomUUID()},plannedStartDate:"2027-07-01",plannedEndDate:"2027-07-30"},randomUUID());
+      const otherId = otherDraft.json().id;
+      await db.pool.query("UPDATE internship_applications SET status='ON_INCELEMEDE',submitted_at=now() WHERE id=$1",[otherId]);
+      await db.pool.query(`CREATE FUNCTION g09_fail_t05() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        IF NEW.application_id='${id}'::uuid AND NEW.transition_id='T05' THEN RAISE EXCEPTION 'synthetic'; END IF; RETURN NEW; END $$`);
+      await db.pool.query("CREATE TRIGGER g09_fail_t05 BEFORE INSERT ON application_status_events FOR EACH ROW EXECUTE FUNCTION g09_fail_t05()");
+      try {
+        await reconcileApplications(db.pool);
+        expect((await state()).status).toBe("ON_INCELEMEDE");
+        expect((await db.pool.query("SELECT status FROM internship_applications WHERE id=$1",[otherId])).rows[0].status).toBe("KOMISYON_INCELEMESINDE");
+      } finally {
+        await db.pool.query("DROP TRIGGER g09_fail_t05 ON application_status_events");
+        await db.pool.query("DROP FUNCTION g09_fail_t05()");
+      }
       await reconcileApplications(db.pool);
       const ready = await state();
       expect(ready.status).toBe("KOMISYON_INCELEMESINDE");
+      const t05 = await db.pool.query(`SELECT n.body FROM notifications n JOIN application_status_events e ON e.id=n.status_event_id
+        JOIN users u ON u.id=n.recipient_user_id JOIN role_assignments r ON r.user_id=u.id
+        WHERE e.application_id=$1 AND e.transition_id='T05' AND r.role='commission'`,[id]);
+      expect(t05.rows.length).toBeGreaterThan(0);
+      for (const row of t05.rows) {
+        expect(row.body).toContain("AI uyarısı: 1");
+        expect(row.body).toContain("Belirsiz: 1");
+        expect(row.body).toContain("Teknik hata: 1");
+        expect(row.body).toContain("Sentetik ");
+      }
       await reconcileApplications(db.pool);
       const retry = await call("POST","/document-versions/"+second.versionId+"/analysis-jobs",commission,
         {forceRerun:true,reason:"retry_after_error"},randomUUID());

@@ -32,7 +32,7 @@ analysisBoss.on("error", (error: Error & { code?: string }) => {
 });
 await analysisBoss.start();
 await analysisBoss.createQueue("document-analysis", DOCUMENT_ANALYSIS_QUEUE_OPTIONS);
-const analysisQueue = new PgBossDocumentAnalysisQueue(analysisBoss);
+const analysisQueue = new PgBossDocumentAnalysisQueue(analysisBoss, pool);
 function transactionClient(tx: InternshipsTransaction) {
   if (!(tx instanceof PostgresInternshipsTransaction)) throw new Error("PostgreSQL transaction required");
   return tx.client;

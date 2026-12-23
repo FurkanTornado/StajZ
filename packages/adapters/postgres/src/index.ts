@@ -9,3 +9,5 @@ export * from "./documents-repository.js";
 export * from "./document-analysis-queue.js";
 export * from "./chat-document-checklist.js";
 export * from "./application-review-worker.js";
+
+export * from "./analysis-lease.js";
