@@ -5,3 +5,5 @@ export * from "./identity-repository.js";
 export * from "./internships-repository.js";
 export * from "./knowledge-repository.js";
 export * from "./chat-repository.js";
+export * from "./documents-repository.js";
+export * from "./document-analysis-queue.js";

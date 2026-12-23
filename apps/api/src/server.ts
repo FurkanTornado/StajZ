@@ -1,11 +1,14 @@
 import "dotenv/config";
 import { createAppChatProviderFromEnv } from "@stajz/adapter-ai";
-import { createDatabase, PostgresIdentityRepository } from "@stajz/postgres";
+import { PgBoss } from "pg-boss";
+import { createDocumentStorage, createMockMalwareScanner } from "@stajz/adapter-documents";
+import { createDatabase, DOCUMENT_ANALYSIS_QUEUE_OPTIONS, PgBossDocumentAnalysisQueue, PostgresDocumentsRepository, PostgresIdentityRepository } from "@stajz/postgres";
 import { ScenarioIdentityProvider } from "@stajz/identity";
 import { buildApiApp } from "./app.js";
 import { readApiConfig } from "./config.js";
 import { createChatRoutes } from "./routes/chat.js";
 import { createInternshipRoutes } from "./routes/internships.js";
+import { createDocumentRoutes } from "./routes/documents.js";
 import { createKnowledgeRoutes } from "./routes/knowledge.js";
 
 const config = readApiConfig();
@@ -17,13 +20,29 @@ const database = createDatabase(databaseUrl);
 const { db, pool } = database;
 const identityRepository = new PostgresIdentityRepository(db);
 const identityProvider = new ScenarioIdentityProvider(identityRepository);
+const documentRepository = new PostgresDocumentsRepository(pool);
+const documentStorage = createDocumentStorage(process.env);
+const scanner = config.documentScanMode === "mock" && config.nodeEnv !== "production" ? createMockMalwareScanner() : undefined;
+const analysisBoss = new PgBoss({ connectionString: databaseUrl });
+analysisBoss.on("error", (error: Error & { code?: string }) => {
+  console.error(JSON.stringify({ event: "pgboss_error", errorName: error.name || "Error", errorCode: error.code ?? "unknown" }));
+});
+await analysisBoss.start();
+await analysisBoss.createQueue("document-analysis", DOCUMENT_ANALYSIS_QUEUE_OPTIONS);
+const analysisQueue = new PgBossDocumentAnalysisQueue(analysisBoss);
+const evidence = {
+  read: (applicationId: string) => documentRepository.readiness(applicationId),
+  readMany: (applicationIds: readonly string[]) => documentRepository.readinessMany(applicationIds),
+  analysisJobs: (applicationId: string) => documentRepository.analysisJobsForApplication(applicationId),
+};
 const app = buildApiApp({
   config,
   identityRepository,
   identityProvider,
   routeModules: [
-    createInternshipRoutes(database),
-    createKnowledgeRoutes(database),
+    createInternshipRoutes(database, evidence),
+    createDocumentRoutes(database, { storage: documentStorage, ...(scanner ? { scanner } : {}), queue: analysisQueue }),
+    createKnowledgeRoutes(database, { storage: documentStorage, ...(scanner ? { scanner } : {}) }),
     createChatRoutes(database, {
       ...(chatProvider.chatPort === undefined ? {} : { chatPort: chatProvider.chatPort }),
       taskProfile: chatProvider.taskProfile,
@@ -33,6 +52,7 @@ const app = buildApiApp({
 
 const close = async () => {
   await app.close();
+  await analysisBoss.stop();
   await pool.end();
 };
 process.once("SIGINT", () => { void close(); });

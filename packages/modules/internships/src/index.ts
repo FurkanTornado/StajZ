@@ -12,8 +12,11 @@ export type DocumentReadiness = {
   documentsSummary: unknown[]; documentsReady: boolean; blocksSubmission: boolean;
   blockingIssuesCount: number; aiWarningsCount: number; uncertainCount: number; technicalErrorCount: number;
 };
+export type SubmissionAnalysisJob = { documentId: string; documentVersionId: string; jobId: string | null; status: string; reused: boolean };
 export interface SubmissionEvidencePort {
   read(applicationId: string): Promise<DocumentReadiness>;
+  readMany?(applicationIds: readonly string[]): Promise<Map<string, DocumentReadiness>>;
+  analysisJobs?(applicationId: string): Promise<SubmissionAnalysisJob[]>;
 }
 export const pendingDocuments: SubmissionEvidencePort = {
   async read() {
@@ -24,6 +27,13 @@ export const pendingDocuments: SubmissionEvidencePort = {
 export type InternshipActor = ActorContext & { studentDepartmentId?: string };
 export type RuleBinding = { policyVersionId: string; ruleSetVersionId: string };
 export type ApplicationFields = { company: CompanyDraft | null; plannedStartDate: string | null; plannedEndDate: string | null };
+export function canSubmitApplication(
+  application: Pick<Application, "status" | "company" | "plannedStartDate" | "plannedEndDate">,
+  evidence: Pick<DocumentReadiness, "documentsReady" | "blocksSubmission">,
+): boolean {
+  return ["TASLAK", "DUZELTME_ISTENDI"].includes(application.status) && evidence.documentsReady && !evidence.blocksSubmission &&
+    !!application.company?.name?.trim() && !!application.plannedStartDate && !!application.plannedEndDate;
+}
 export type EventInput = Omit<StatusEvent, "createdAt"> & { applicationId: string; actorUserId: string };
 export type ListQuery = { limit: number; cursor?: string; status?: ApplicationStatus; termId?: string };
 export interface InternshipsTransaction {
@@ -139,8 +149,7 @@ export class InternshipsService {
     const { studentId: _studentId, ...visible } = app;
     return { ...visible, plannedDates: { startDate: app.plannedStartDate, endDate: app.plannedEndDate }, studentSummary: profile ? { fullName: profile.fullName, studentNumber: profile.studentNumber } : null,
       workflowSteps, deadlineSummary, ...evidence,
-      canSubmit: ["TASLAK", "DUZELTME_ISTENDI"].includes(app.status) && evidence.documentsReady && !evidence.blocksSubmission &&
-        !!app.company?.name?.trim() && !!app.plannedStartDate && !!app.plannedEndDate };
+      canSubmit: canSubmitApplication(app, evidence) };
   }
   async update(tx: InternshipsTransaction, actor: ActorContext, id: string, input: UpdateApplication) {
     const app = await owned(tx, actor, id, true);
@@ -175,7 +184,8 @@ export class InternshipsService {
     if (!await tx.updateApplication(next, app.version)) version(0, app.version);
     await record(tx, actor, next, transitionId, app.status, studentNote);
     await tx.audit(actor, "application.submitted", next, requestId);
-    return { id, status, version: next.version, analysisJobs: [], aiWarningsCount: evidence.aiWarningsCount,
+    const analysisJobs = this.evidence.analysisJobs ? await this.evidence.analysisJobs(id) : [];
+    return { id, status, version: next.version, analysisJobs, aiWarningsCount: evidence.aiWarningsCount,
       uncertainCount: evidence.uncertainCount, technicalErrorCount: evidence.technicalErrorCount, submittedAt: time };
   }
   async cancel(tx: InternshipsTransaction, actor: ActorContext, id: string, expected: number, reason: string | undefined, requestId: string) {
@@ -193,12 +203,15 @@ export class InternshipsService {
   async list(tx: InternshipsTransaction, actor: ActorContext, query: ListQuery) {
     student(actor);
     const page = await tx.list(actor.userId, query);
-    return { ...page, items: await Promise.all(page.items.map(async app => {
-      const evidence = await this.evidence.read(app.id);
+    const evidenceByApplication = this.evidence.readMany
+      ? await this.evidence.readMany(page.items.map(app => app.id))
+      : new Map(await Promise.all(page.items.map(async app => [app.id, await this.evidence.read(app.id)] as const)));
+    return { ...page, items: page.items.map(app => {
+      const evidence = evidenceByApplication.get(app.id) ?? { documentsSummary: [], documentsReady: false, blocksSubmission: false, blockingIssuesCount: 0, aiWarningsCount: 0, uncertainCount: 0, technicalErrorCount: 0 };
       return { id: app.id, status: app.status, termId: app.termId, departmentId: app.departmentId,
         internshipType: app.internshipType, companyName: app.company?.name ?? null, updatedAt: app.updatedAt,
         version: app.version, blockingIssuesCount: evidence.blockingIssuesCount, aiWarningsCount: evidence.aiWarningsCount };
-    })) };
+    }) };
   }
   async events(tx: InternshipsTransaction, actor: ActorContext, id: string, query: ListQuery) {
     await this.detail(tx, actor, id);

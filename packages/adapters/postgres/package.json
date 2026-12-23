@@ -11,15 +11,18 @@
     "db:seed": "tsx src/seed-synthetic.ts"
   },
   "dependencies": {
+    "@stajz/adapter-documents": "workspace:*",
     "@stajz/ai-chat": "workspace:*",
     "@stajz/ai-core": "workspace:*",
     "@stajz/contracts": "workspace:*",
+    "@stajz/documents": "workspace:*",
     "@stajz/identity": "workspace:*",
     "@stajz/internships": "workspace:*",
     "@stajz/knowledge": "workspace:*",
     "dotenv": "16.6.1",
     "drizzle-orm": "0.45.4",
-    "pg": "8.16.3"
+    "pg": "8.16.3",
+    "pg-boss": "12.43.0"
   },
   "devDependencies": {
     "@types/pg": "8.15.6",

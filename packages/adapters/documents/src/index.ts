@@ -71,6 +71,7 @@ export async function readDocument(
 export { readDocx } from "./docx-reader.js";
 export { readImage } from "./image-reader.js";
 export { readPdf } from "./pdf-reader.js";
+export { LocalDocumentStorage, S3DocumentStorage, createDocumentStorage, createMockMalwareScanner, detectDocumentType, mimeTypeFor, safeFileName, type DocumentStoragePort, type MalwareScannerPort, type StoredObject } from "./storage.js";
 export { inspectSafeZip, type SafeZipArchive, type SafeZipEntry } from "./safe-zip.js";
 export {
   DEFAULT_DOCUMENT_READ_LIMITS,

@@ -1,4 +1,8 @@
 import { Type } from "@sinclair/typebox";
+import { Value } from "@sinclair/typebox/value";
+import { createHash, randomUUID } from "node:crypto";
+import { DocumentReadError, detectDocumentType, mimeTypeFor, readDocument, safeFileName, type DocumentStoragePort, type MalwareScannerPort } from "@stajz/adapter-documents";
+import type { createDatabase } from "@stajz/postgres";
 import {
   ActivateRuleProfileBodySchema,
   ActivateRuleProfileResponseSchema,
@@ -43,6 +47,7 @@ import { HttpFailure } from "../../http/failure.js";
 import { idempotencyKey, withIdempotency } from "../../http/idempotency.js";
 import type { RouteContext } from "../../http/route-context.js";
 import { parseIfMatchVersion, resolveExpectedVersion, runKnowledge, setNoStore, type KnowledgeServices } from "./helpers.js";
+import { readMultipartUpload } from "../../http/multipart.js";
 
 const listUsersQuerySchema = Type.Object({
   role: Type.Optional(RoleSchema),
@@ -105,6 +110,8 @@ export function registerAdminRoutes(
   app: FastifyInstance,
   context: RouteContext,
   services: KnowledgeServices,
+  database: ReturnType<typeof createDatabase>,
+  uploadDependencies?: { storage: DocumentStoragePort; scanner?: MalwareScannerPort },
 ): void {
   app.get("/api/v1/admin/scopes", {
     schema: {
@@ -276,7 +283,6 @@ export function registerAdminRoutes(
       return payload;
     },
     schema: {
-      body: CreateAdminKnowledgeDocumentBodySchema,
       response: {
         201: CreateAdminKnowledgeDocumentResponseSchema,
         400: ApiErrorResponseSchema,
@@ -291,11 +297,65 @@ export function registerAdminRoutes(
   }, async (request, reply) => {
     setNoStore(reply);
     const session = await context.authenticateMutation(request);
-    const created = await runKnowledge(() =>
-      services.knowledge.createDocumentOrVersion(
-        { actor: session.actor, requestId: request.id, now: context.now() },
-        request.body,
-      ));
+    let body = request.body as CreateAdminKnowledgeDocumentBody;
+    let storageObject: { id: string; bucket: string; key: string; checksum: string; byteSize: number } | undefined;
+    if (request.isMultipart()) {
+      if (!uploadDependencies?.storage) throw new HttpFailure(503, { code: "unavailable", message: "Dosya depolama servisi kullanılamıyor.", retryable: true }, "STORAGE_UNAVAILABLE");
+      if (!uploadDependencies.scanner) throw new HttpFailure(503, { code: "unavailable", message: "Zararlı dosya taraması şu anda kullanılamıyor.", retryable: true }, "MALWARE_SCANNER_UNAVAILABLE");
+      const multipart = await readMultipartUpload(request, ["metadata", "knowledgeDocId", "docType", "title", "departmentId", "termId", "effectiveFrom", "effectiveTo", "sourceRef", "isInstitutionVerified", "status"]);
+      const directFields: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(multipart.fields)) {
+        if (key === "metadata") continue;
+        directFields[key] = key === "isInstitutionVerified" ? value === "true" : value.length === 0 ? null : value;
+      }
+      let metadata: Record<string, unknown> = {};
+      if (multipart.fields.metadata) {
+        try { const parsed = JSON.parse(multipart.fields.metadata) as unknown; if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error(); metadata = parsed as Record<string, unknown>; }
+        catch { throw new HttpFailure(400, { code: "invalid_input", message: "Dosya metaverisi geçersiz.", retryable: false }, "INVALID_INPUT"); }
+      }
+      let type: ReturnType<typeof detectDocumentType>;
+      try { type = detectDocumentType(multipart.bytes, multipart.filename); }
+      catch (error) { const reason = error instanceof Error ? error.message : "unsupported_format"; throw new HttpFailure(415, { code: "unsupported_file", message: "Dosya türü, uzantısı ve içeriği eşleşmiyor veya desteklenmiyor.", retryable: false }, reason.toUpperCase()); }
+      let read;
+      try { read = await readDocument(multipart.bytes, { id: randomUUID(), type, version: 1 }, { filename: multipart.filename, declaredMimeType: multipart.mimeType }); }
+      catch (error) { if (error instanceof DocumentReadError) throw new HttpFailure(422, error.error, error.reason.toUpperCase()); throw error; }
+      if (read.needsOcr || read.extraction.status !== "success") throw new HttpFailure(422, { code: "invalid_input", message: "Dosyadan güvenli metin okunamadı; belge yayımlanamaz.", retryable: false }, "DOCUMENT_TEXT_UNREADABLE");
+      let scan: "clean" | "infected";
+      try { scan = await uploadDependencies.scanner.scan(multipart.bytes, safeFileName(multipart.filename)); }
+      catch { throw new HttpFailure(503, { code: "unavailable", message: "Zararlı dosya taraması şu anda kullanılamıyor.", retryable: true }, "MALWARE_SCANNER_UNAVAILABLE"); }
+      if (scan !== "clean") throw new HttpFailure(422, { code: "invalid_input", message: "Dosya güvenlik taramasından geçemedi.", retryable: false }, "MALWARE_DETECTED");
+      const grouped = new Map<string, string[]>();
+      for (const segment of read.extraction.segments) {
+        const text = segment.text.trim();
+        if (!text) continue;
+        const location = segment.location;
+        const ref = location.kind === "page_region" ? `Sayfa ${location.page}`
+          : location.kind === "docx_paragraph" ? `Paragraf ${location.paragraphIndex + 1}`
+            : location.kind === "docx_table_cell" ? `Tablo ${location.tableIndex + 1}, satır ${location.rowIndex + 1}`
+              : location.kind === "xlsx_cell" ? `${location.sheetName} · ${location.range}` : "Belge";
+        const key = type === "xlsx" && location.kind === "xlsx_cell" ? location.sheetName : ref;
+        grouped.set(key, [...(grouped.get(key) ?? []), text]);
+      }
+      const sections = [...grouped.entries()].map(([pageOrSectionRef, values]) => ({ pageOrSectionRef, contentText: values.join("\n") }));
+      body = { ...metadata, ...directFields, sections } as CreateAdminKnowledgeDocumentBody;
+      if (sections.length === 0 || sections.length > 100 || sections.every(section => section.contentText.trim().length === 0)) throw new HttpFailure(422, { code: "invalid_input", message: "Dosyadan yayımlanabilir metin bölümleri çıkarılamadı.", retryable: false }, "DOCUMENT_TEXT_UNREADABLE");
+      if (!Value.Check(CreateAdminKnowledgeDocumentBodySchema, body)) throw new HttpFailure(400, { code: "invalid_input", message: "Dosya metaverisi geçersiz.", retryable: false }, "INVALID_INPUT");
+      const checksum = createHash("sha256").update(multipart.bytes).digest("hex");
+      const object = await uploadDependencies.storage.put(multipart.bytes, checksum, mimeTypeFor(type));
+      storageObject = { id: randomUUID(), bucket: object.bucket, key: object.key, checksum, byteSize: multipart.bytes.byteLength };
+    } else if (!Value.Check(CreateAdminKnowledgeDocumentBodySchema, body)) {
+      throw new HttpFailure(400, { code: "invalid_input", message: "İstek alanları geçersiz.", retryable: false }, "INVALID_INPUT");
+    }
+    let created;
+    try {
+      created = await runKnowledge(() => services.knowledge.createDocumentOrVersion(
+        { actor: session.actor, requestId: request.id, now: context.now() }, body, storageObject));
+    } catch (error) {
+      if (storageObject && uploadDependencies?.storage) {
+        await uploadDependencies.storage.delete({ bucket: storageObject.bucket, key: storageObject.key }).catch(() => undefined);
+      }
+      throw error;
+    }
     return reply.code(201).send(created);
   });
 

@@ -95,6 +95,7 @@ export class RuleProfileService {
     }
 
     return await this.ports.ruleProfiles.createDraftRuleProfile({
+      ...(input.baseRuleSetVersionId === undefined ? {} : { baseRuleSetVersionId: input.baseRuleSetVersionId }),
       policyVersionId: input.policyVersionId,
       departmentId: input.departmentId,
       termId: input.termId,

@@ -352,3 +352,4 @@ export function findingBlocksSubmission(finding: Finding, blockingRuleIds: reado
 export * from "./internships.js";
 export * from "./knowledge.js";
 export * from "./chat.js";
+export * from "./documents.js";
