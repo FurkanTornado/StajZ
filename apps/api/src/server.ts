@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { createAppChatProviderFromEnv } from "@stajz/adapter-ai";
 import { PgBoss } from "pg-boss";
 import { createDocumentStorage, createMockMalwareScanner } from "@stajz/adapter-documents";
 import { createDatabase, DOCUMENT_ANALYSIS_QUEUE_OPTIONS, PgBossDocumentAnalysisQueue, PostgresDocumentsRepository, PostgresIdentityRepository } from "@stajz/postgres";
@@ -11,6 +12,7 @@ import { createDocumentRoutes } from "./routes/documents.js";
 import { createKnowledgeRoutes } from "./routes/knowledge.js";
 
 const config = readApiConfig();
+const chatProvider = createAppChatProviderFromEnv();
 const databaseUrl = process.env.DATABASE_URL;
 if (databaseUrl === undefined || databaseUrl.length === 0) throw new Error("DATABASE_URL zorunludur.");
 
@@ -37,7 +39,15 @@ const app = buildApiApp({
   config,
   identityRepository,
   identityProvider,
-  routeModules: [createInternshipRoutes(database, evidence), createDocumentRoutes(database, { storage: documentStorage, ...(scanner ? { scanner } : {}), queue: analysisQueue }), createKnowledgeRoutes(database, { storage: documentStorage, ...(scanner ? { scanner } : {}) }), createChatRoutes(database)],
+  routeModules: [
+    createInternshipRoutes(database, evidence),
+    createDocumentRoutes(database, { storage: documentStorage, ...(scanner ? { scanner } : {}), queue: analysisQueue }),
+    createKnowledgeRoutes(database, { storage: documentStorage, ...(scanner ? { scanner } : {}) }),
+    createChatRoutes(database, {
+      ...(chatProvider.chatPort === undefined ? {} : { chatPort: chatProvider.chatPort }),
+      taskProfile: chatProvider.taskProfile,
+    }),
+  ],
 });
 
 const close = async () => {

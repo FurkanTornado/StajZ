@@ -32,6 +32,9 @@ importers:
       '@sinclair/typebox':
         specifier: 0.34.41
         version: 0.34.41
+      '@stajz/adapter-ai':
+        specifier: workspace:*
+        version: link:../../packages/adapters/ai
       '@stajz/adapter-documents':
         specifier: workspace:*
         version: link:../../packages/adapters/documents
@@ -137,6 +140,15 @@ importers:
       tsx:
         specifier: 4.20.6
         version: 4.20.6
+
+  packages/adapters/ai:
+    dependencies:
+      '@stajz/ai-core':
+        specifier: workspace:*
+        version: link:../../ai-core
+      '@stajz/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
 
   packages/adapters/documents:
     dependencies:

@@ -1,8 +1,11 @@
 import type {
   AiExecution,
   ChatCitation,
+  ChatFeedbackQueueItem,
+  ChatFeedbackQueueStatus,
   ChatFeedbackReason,
   ChatMessageRole,
+  ChatSseToolStatusEvent,
   ChatUncertaintyReason,
 } from "@stajz/contracts";
 
@@ -34,9 +37,12 @@ export type ChatFeedbackRecord = {
   readonly feedbackId: string;
   readonly messageId: string;
   readonly userId: string;
+  readonly departmentId: string;
   readonly reason: ChatFeedbackReason;
   readonly note: string | null;
   readonly queuedForReview: boolean;
+  readonly queueStatus: ChatFeedbackQueueStatus;
+  readonly containsPersonalTool: boolean;
   readonly createdAt: Date;
 };
 
@@ -69,8 +75,81 @@ export type MessageOwnershipInfo = {
   readonly messageId: string;
   readonly threadId: string;
   readonly ownerUserId: string;
+  readonly departmentId: string;
   readonly role: ChatMessageRole;
+  readonly toolNamesUsed: readonly string[];
 };
+
+export type BeginChatTurnInput = {
+  readonly turnId: string;
+  readonly userId: string;
+  readonly threadId: string;
+  readonly idempotencyKey: string;
+  readonly requestHash: string;
+  readonly userMessageId: string;
+  readonly userContent: string;
+  readonly lockToken: string;
+  readonly lockExpiresAt: Date;
+  readonly now: Date;
+};
+
+export type BeginChatTurnResult =
+  | {
+      readonly kind: "started";
+      readonly turnId: string;
+      readonly lockToken: string;
+      readonly userMessageId: string;
+      readonly userCreatedAt: Date;
+      readonly resumed: boolean;
+    }
+  | {
+      readonly kind: "replay";
+      readonly assistantMessage: ChatMessageRecord;
+      readonly toolStatusEvents: readonly ChatSseToolStatusEvent[];
+    }
+  | { readonly kind: "key_reused" }
+  | { readonly kind: "in_progress" };
+
+export type CompleteChatTurnInput = {
+  readonly turnId: string;
+  readonly lockToken: string;
+  readonly assistantMessage: AppendChatMessageInput;
+  readonly toolStatusEvents: readonly ChatSseToolStatusEvent[];
+  readonly now: Date;
+};
+
+export type FailChatTurnInput = {
+  readonly turnId: string;
+  readonly lockToken: string;
+  readonly errorPayload: Record<string, unknown> | null;
+  readonly now: Date;
+};
+
+export type ResolveFeedbackQueueInput = {
+  readonly feedbackId: string;
+  readonly allowedDepartmentIds: readonly string[];
+  readonly actorUserId: string;
+  readonly questionNormalized: string;
+  readonly correctedAnswer: string;
+  readonly sourceKnowledgeVersionId: string | null;
+  readonly publish: boolean;
+  readonly requestId: string;
+  readonly now: Date;
+};
+
+export type ResolveFeedbackQueueResult =
+  | {
+      readonly kind: "resolved";
+      readonly feedbackId: string;
+      readonly faqCorrectionId: string;
+      readonly status: "draft" | "published";
+      readonly version: number;
+      readonly resolvedAt: Date;
+      readonly retrievalIndexUpdated: boolean;
+    }
+  | { readonly kind: "not_found" }
+  | { readonly kind: "already_resolved" }
+  | { readonly kind: "invalid_source_version" };
 
 export interface ChatRepositoryPort {
   resolveScopeForDepartment(departmentId: string): Promise<ChatScopeResolution | null>;
@@ -99,8 +178,26 @@ export interface ChatRepositoryPort {
     readonly feedbackId: string;
     readonly messageId: string;
     readonly userId: string;
+    readonly departmentId: string;
+    readonly containsPersonalTool: boolean;
     readonly reason: ChatFeedbackReason;
     readonly note: string | null;
     readonly createdAt: Date;
   }): Promise<ChatFeedbackRecord>;
+  beginTurn(input: BeginChatTurnInput): Promise<BeginChatTurnResult>;
+  renewTurnLock(input: {
+    readonly turnId: string;
+    readonly lockToken: string;
+    readonly lockExpiresAt: Date;
+    readonly now: Date;
+  }): Promise<boolean>;
+  completeTurn(input: CompleteChatTurnInput): Promise<boolean>;
+  failTurn(input: FailChatTurnInput): Promise<void>;
+  listFeedbackQueue(input: {
+    readonly departmentIds: readonly string[];
+    readonly status?: ChatFeedbackQueueStatus;
+    readonly limit: number;
+    readonly cursor?: string;
+  }): Promise<PaginatedResult<ChatFeedbackQueueItem>>;
+  resolveFeedbackQueueItem(input: ResolveFeedbackQueueInput): Promise<ResolveFeedbackQueueResult>;
 }

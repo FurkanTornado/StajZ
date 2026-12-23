@@ -7,3 +7,4 @@ export * from "./knowledge-repository.js";
 export * from "./chat-repository.js";
 export * from "./documents-repository.js";
 export * from "./document-analysis-queue.js";
+export * from "./chat-document-checklist.js";

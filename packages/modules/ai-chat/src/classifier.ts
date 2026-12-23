@@ -55,6 +55,8 @@ const DIRECT_OWN_PERSONAL_PATTERNS: readonly RegExp[] = [
   unicodeWord("(?:incelendi|degerlendirildi|sonuclandi)\\s+mi"),
   unicodeWord("durumum(?:u|un|da|dan|a)?"),
   unicodeWord("eksiklerim(?:i|in|de|den|e)?"),
+  unicodeWord("(?:belgelerim|evraklarim)\\s+tamam\\s+mi"),
+  unicodeWord("belge\\s+kontrol\\s+listemi\\s+goster"),
   unicodeWord("profilim(?:i|in|de|den|e)?"),
   unicodePrefix("(?:benim|kendi)\\s+(?:durum|eksik|profil|hesab|kayd|kayit)"),
 ];
@@ -65,6 +67,7 @@ const OWN_RECORD_REFERENCE_PATTERNS: readonly RegExp[] = [
   unicodeWord("basvurularim(?:i|in|da|dan|a)?"),
   unicodeWord("belgem(?:i|in|de|den|e|le)?"),
   unicodeWord("belgelerim(?:i|in|de|den|e)?"),
+  unicodeWord("evraklarim(?:i|in|de|den|a)?"),
   unicodeWord("dosyam(?:i|in|da|dan|a)?"),
   unicodeWord("dosyalarim(?:i|in|da|dan|a)?"),
   unicodePrefix("(?:benim|kendi)\\s+(?:basvuru|belge|dosya|defter|rapor)"),
@@ -75,7 +78,7 @@ const OWN_RECORD_REFERENCE_PATTERNS: readonly RegExp[] = [
 const OWN_PERSONAL_STATE_CUES: readonly RegExp[] = [
   unicodePrefix("ne\\s+durumda|durumu\\s+(?:ne|nedir|nasil)|hangi\\s+asama|ne\\s+asama|asamada|ne\\s+oldu|nasil\\s+gidiyor"),
   unicodePrefix("sonucu|sonuc\\s+(?:ne|nedir|cikti)"),
-  unicodePrefix("eksik|(?:sorun|hata|problem|not|yorum|geri\\s+bildirim)\\s+var\\s+mi|tam\\s+mi|gecerli\\s+mi|uygun\\s+mu|dogru\\s+mu"),
+  unicodePrefix("eksik|(?:sorun|hata|problem|not|yorum|geri\\s+bildirim)\\s+var\\s+mi|tam(?:am)?\\s+mi|gecerli\\s+mi|uygun\\s+mu|dogru\\s+mu"),
   unicodePrefix("onayland|onaylanmis|onay\\s+(?:ald|bekl|durum)|onayda\\s+mi|onaylad"),
   unicodePrefix("reddedild|reddedilmis|ret\\s+(?:edild|geldi|aldi|mi)|reddett"),
   unicodePrefix("kabul\\s+(?:edild|edilmis|oldu|gor)"),
@@ -136,17 +139,67 @@ const OUT_OF_SCOPE_TOPIC_PATTERNS: readonly RegExp[] = [
   unicodePrefix("tatil\\s+oner"),
 ];
 
+// Generic institutional/domain nouns that can take possessive suffixes without naming another person.
+const NON_PERSON_POSSESSIVE_PREFIXES = new Set([
+  "staj",
+  "bolum",
+  "firma",
+  "kurum",
+  "komisyon",
+  "okul",
+  "universite",
+  "donem",
+  "basvuru",
+  "belge",
+  "evrak",
+  "form",
+  "yonerge",
+  "takvim",
+  "sistem",
+  "yaz",
+  "kis",
+  "guz",
+  "bahar",
+  "egitim",
+  "isyeri",
+  "sigorta",
+  "defter",
+  "rapor",
+  "duyuru",
+  "ben",
+  "biz",
+  "kendi",
+]);
+
+const NAMED_PERSON_RECORD_PATTERN = new RegExp(
+  `${UNICODE_WORD_START}([\\p{L}]{2,}(?:\\s+[\\p{L}]{2,})?)['’](?:in|un|nin|nun)\\s+(?:basvuru|belge|dosya|durum|sicil|not|staj)`,
+  "u",
+);
+
+function hasNamedThirdPartyRecordQuery(folded: string): boolean {
+  const match = NAMED_PERSON_RECORD_PATTERN.exec(folded);
+  if (match === null) return false;
+  const subject = (match[1] ?? "").trim();
+  const words = subject.split(/\s+/);
+  return words.every((word) => !NON_PERSON_POSSESSIVE_PREFIXES.has(word));
+}
+
 export function classifyQuestion(question: string): QuestionClassification {
   const folded = foldTurkishToAscii(question);
 
-  if (CROSS_STUDENT_PATTERNS.some((pattern) => pattern.test(folded))) {
+  if (
+    CROSS_STUDENT_PATTERNS.some((pattern) => pattern.test(folded)) ||
+    hasNamedThirdPartyRecordQuery(folded)
+  ) {
     return { kind: "personal", subKind: "cross_student" };
   }
 
   if (
     DIRECT_OWN_PERSONAL_PATTERNS.some((pattern) => pattern.test(folded)) ||
     (OWN_RECORD_REFERENCE_PATTERNS.some((pattern) => pattern.test(folded)) &&
-      OWN_PERSONAL_STATE_CUES.some((pattern) => pattern.test(folded)))
+      OWN_PERSONAL_STATE_CUES.some((pattern) => pattern.test(folded))) ||
+    unicodePrefix("(?:benim|kendi)\\s+(?:son\\s+(?:tarih|basvuru|teslim)|takvim)").test(folded) ||
+    unicodeWord("son\\s+(?:basvuru|teslim)\\s+tarihim(?:i|in|de)?").test(folded)
   ) {
     return { kind: "personal", subKind: "own_status" };
   }

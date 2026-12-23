@@ -11,6 +11,7 @@
     "@fastify/cookie": "11.1.6",
     "@fastify/multipart": "10.1.10",
     "@sinclair/typebox": "0.34.41",
+    "@stajz/adapter-ai": "workspace:*",
     "@stajz/adapter-documents": "workspace:*",
     "@stajz/ai-chat": "workspace:*",
     "@stajz/ai-core": "workspace:*",

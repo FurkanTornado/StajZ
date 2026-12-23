@@ -2,13 +2,31 @@ import {
   AiPortError,
   supportsTask,
   type ChatCompletionPort,
+  type ChatToolResultItem,
   type TaskProfile,
 } from "@stajz/ai-core";
-import type { AiExecution, ChatCitation, ChatUncertaintyReason } from "@stajz/contracts";
+import {
+  isAiExecution,
+  type AiExecution,
+  type ChatCitation,
+  type ChatSseToolStatusEvent,
+  type ChatUncertaintyReason,
+} from "@stajz/contracts";
 import type { AuthenticatedSession } from "@stajz/identity";
 import { classifyQuestion } from "./classifier.js";
 import { detectSourceConflicts } from "./conflict-detector.js";
-import { auditModelOutput, buildGroundedChatRequest, toCitation } from "./prompt-audit.js";
+import {
+  PERSONAL_TOOL_DEFINITIONS,
+  PersonalToolExecutor,
+  type PersonalToolsDataPort,
+  type ToolCallAuditPort,
+} from "./personal-tools.js";
+import {
+  auditModelOutput,
+  buildGroundedChatRequest,
+  buildPersonalToolChatRequest,
+  toCitation,
+} from "./prompt-audit.js";
 import {
   buildRetrievalScopeFromSession,
   type KnowledgeRetrievalPort,
@@ -36,6 +54,7 @@ export type VerifiedChatReply = {
   readonly uncertaintyFlag: boolean;
   readonly uncertaintyReason: ChatUncertaintyReason | null;
   readonly toolNamesUsed: readonly string[];
+  readonly toolStatusEvents: readonly ChatSseToolStatusEvent[];
   readonly aiExecution: AiExecution;
 };
 
@@ -52,6 +71,8 @@ export type GenerateChatReplyOutcome =
 
 export type GenerateChatReplyInput = {
   readonly session: AuthenticatedSession;
+  readonly threadId?: string;
+  readonly userMessageId?: string;
   readonly threadScope: {
     readonly institutionId: string;
     readonly departmentId: string;
@@ -61,13 +82,17 @@ export type GenerateChatReplyInput = {
   readonly now: Date;
   readonly retrievalLimit?: number;
   readonly signal?: AbortSignal;
+  readonly onToolStatus?: (event: ChatSseToolStatusEvent) => void;
 };
 
 export type ChatServiceDependencies = {
   readonly retrievalPort: KnowledgeRetrievalPort;
   readonly chatPort?: ChatCompletionPort;
+  readonly personalTools?: PersonalToolsDataPort;
+  readonly toolAuditPort?: ToolCallAuditPort;
   readonly taskProfile?: TaskProfile;
   readonly defaultRetrievalLimit?: number;
+  readonly maxToolCallsPerTurn?: number;
 };
 
 export function buildDisabledExecution(profile: TaskProfile): AiExecution {
@@ -101,8 +126,15 @@ function mapProviderError(error: unknown): ControlledChatError {
     if (error.error.code === "unavailable") {
       return {
         code: "AI_UNAVAILABLE",
-        message: "Yapay zeka yanıt servisine şu anda ulaşılamıyor.",
+        message: "Yapay zekâ yanıt servisine şu anda ulaşılamıyor.",
         retryable: error.error.retryable,
+      };
+    }
+    if (error.error.code === "invalid_input") {
+      return {
+        code: "AI_INVALID_RESPONSE",
+        message: "Yanıt servisi geçersiz biçimde yanıt döndürdü.",
+        retryable: false,
       };
     }
     return {
@@ -119,11 +151,22 @@ function mapProviderError(error: unknown): ControlledChatError {
   };
 }
 
+function executionFromError(error: unknown): AiExecution | null {
+  if (error instanceof AiPortError && error.execution !== undefined && isAiExecution(error.execution)) {
+    return error.execution;
+  }
+  return null;
+}
+
 class RequestAbortedError extends Error {
   constructor() {
     super("Request aborted");
     this.name = "RequestAbortedError";
   }
+}
+
+function isAbortLikeError(error: unknown): boolean {
+  return error instanceof RequestAbortedError || (error instanceof Error && error.name === "AbortError");
 }
 
 async function runWithTimeoutAndAbort<T>(
@@ -182,17 +225,27 @@ function formatConflictMessage(chunks: readonly RetrievedKnowledgeChunk[]): stri
   return `Yürürlükteki kaynaklar arasında çelişki bulunduğu için tek bir cevap seçilemedi: ${sourceLabels.join(" ve ")}. Güncel uygulama için lütfen bölüm staj komisyonuna danışın.`;
 }
 
+function generateUuid(): string {
+  return globalThis.crypto.randomUUID();
+}
+
 export class ChatService {
   private readonly retrievalPort: KnowledgeRetrievalPort;
   private readonly chatPort: ChatCompletionPort | undefined;
+  private readonly personalTools: PersonalToolsDataPort | undefined;
+  private readonly toolExecutor: PersonalToolExecutor;
   private readonly taskProfile: TaskProfile;
   private readonly defaultRetrievalLimit: number;
+  private readonly maxToolCallsPerTurn: number;
 
   constructor(dependencies: ChatServiceDependencies) {
     this.retrievalPort = dependencies.retrievalPort;
     this.chatPort = dependencies.chatPort;
+    this.personalTools = dependencies.personalTools;
+    this.toolExecutor = new PersonalToolExecutor(dependencies.personalTools, dependencies.toolAuditPort);
     this.taskProfile = dependencies.taskProfile ?? DEFAULT_CHAT_TASK_PROFILE;
     this.defaultRetrievalLimit = dependencies.defaultRetrievalLimit ?? 5;
+    this.maxToolCallsPerTurn = Math.max(1, Math.min(3, dependencies.maxToolCallsPerTurn ?? 2));
   }
 
   async generateReply(input: GenerateChatReplyInput): Promise<GenerateChatReplyOutcome> {
@@ -209,6 +262,8 @@ export class ChatService {
 
     const disabledExec = buildDisabledExecution(this.taskProfile);
     const classification = classifyQuestion(input.question);
+    const threadIdForAudit = input.threadId ?? "00000000-0000-4000-8000-000000000000";
+    const messageIdForAudit = input.userMessageId ?? null;
 
     if (classification.kind === "out_of_scope") {
       const content =
@@ -223,6 +278,7 @@ export class ChatService {
           uncertaintyFlag: true,
           uncertaintyReason: "out_of_scope",
           toolNamesUsed: [],
+          toolStatusEvents: [],
           aiExecution: disabledExec,
         },
       };
@@ -234,28 +290,79 @@ export class ChatService {
           kind: "reply",
           reply: {
             content:
-              "Başka öğrencilerin başvuru, belge veya sicil bilgilerine erişemezsiniz. Kimlik ve erişim kapsamı yalnızca doğrulanmış sunucu oturumundan belirlenir.",
+              "Başka öğrencilerin veya kişilerin başvuru, belge veya kayıt bilgilerine erişemezsiniz ve başka kaydın varlığı hakkında bilgi verilmez. Kimlik ve erişim kapsamı yalnızca doğrulanmış sunucu oturumundan belirlenir.",
             citations: [],
             uncertaintyFlag: false,
             uncertaintyReason: null,
             toolNamesUsed: [],
+            toolStatusEvents: [],
             aiExecution: disabledExec,
           },
         };
       }
 
-      return {
-        kind: "reply",
-        reply: {
-          content:
-            "Kişisel başvuru ve belge durumu sorgulama araçları bu sürümde henüz etkin değil. Güncel durumunuzu Başvurularım ekranından kontrol edebilir veya staj komisyonunuzla iletişime geçebilirsiniz.",
-          citations: [],
-          uncertaintyFlag: true,
-          uncertaintyReason: "personal_tools_unavailable",
-          toolNamesUsed: [],
+      if (this.personalTools === undefined) {
+        return {
+          kind: "reply",
+          reply: {
+            content:
+              "Kişisel başvuru ve belge durumu sorgulama araçları bu sürümde henüz etkin değil. Güncel durumunuzu Başvurularım ekranından kontrol edebilir veya staj komisyonunuzla iletişime geçebilirsiniz.",
+            citations: [],
+            uncertaintyFlag: true,
+            uncertaintyReason: "personal_tools_unavailable",
+            toolNamesUsed: [],
+            toolStatusEvents: [],
+            aiExecution: disabledExec,
+          },
+        };
+      }
+
+      if (!input.session.actor.roles.includes("student")) {
+        return {
+          kind: "reply",
+          reply: {
+            content:
+              "Kişisel başvuru ve belge sorgulama araçları yalnızca öğrenci hesapları için kullanılabilir. Komisyon işlemleri için ilgili inceleme ekranlarını kullanabilirsiniz.",
+            citations: [],
+            uncertaintyFlag: true,
+            uncertaintyReason: "personal_tools_unavailable",
+            toolNamesUsed: [],
+            toolStatusEvents: [],
+            aiExecution: disabledExec,
+          },
+        };
+      }
+
+      if (this.chatPort === undefined) {
+        return {
+          kind: "error",
+          error: {
+            code: "AI_DISABLED",
+            message:
+              "Yapay zekâ yanıt servisi şu anda kapalı. Bilgi merkezindeki kaynakları inceleyebilir veya staj komisyonuna başvurabilirsiniz.",
+            retryable: false,
+          },
           aiExecution: disabledExec,
-        },
-      };
+        };
+      }
+
+      if (!supportsTask(this.taskProfile, this.chatPort.capabilities) || !this.chatPort.capabilities.toolCalls) {
+        return {
+          kind: "error",
+          error: {
+            code: "AI_CAPABILITY_MISMATCH",
+            message: "Yapılandırılan yapay zekâ sağlayıcısı kişisel araç çağrısı yeteneğini desteklemiyor.",
+            retryable: false,
+          },
+          aiExecution: null,
+        };
+      }
+
+      return await this.runPersonalToolTurn({
+        input,
+        threadIdForAudit,
+        messageIdForAudit,
+      });
     }
 
     const limit = input.retrievalLimit ?? this.defaultRetrievalLimit;
@@ -282,6 +389,7 @@ export class ChatService {
           uncertaintyFlag: true,
           uncertaintyReason: "no_source",
           toolNamesUsed: [],
+          toolStatusEvents: [],
           aiExecution: disabledExec,
         },
       };
@@ -297,6 +405,7 @@ export class ChatService {
           uncertaintyFlag: true,
           uncertaintyReason: "conflicting_sources",
           toolNamesUsed: [],
+          toolStatusEvents: [],
           aiExecution: disabledExec,
         },
       };
@@ -308,7 +417,7 @@ export class ChatService {
         error: {
           code: "AI_DISABLED",
           message:
-            "Yapay zeka yanıt servisi şu anda kapalı. Bilgi merkezindeki kaynakları inceleyebilir veya staj komisyonuna başvurabilirsiniz.",
+            "Yapay zekâ yanıt servisi şu anda kapalı. Bilgi merkezindeki kaynakları inceleyebilir veya staj komisyonuna başvurabilirsiniz.",
           retryable: false,
         },
         aiExecution: disabledExec,
@@ -320,7 +429,7 @@ export class ChatService {
         kind: "error",
         error: {
           code: "AI_CAPABILITY_MISMATCH",
-          message: "Yapılandırılan yapay zeka sağlayıcısı sohbet yanıtı yeteneğini desteklemiyor.",
+          message: "Yapılandırılan yapay zekâ sağlayıcısı sohbet yanıtı yeteneğini desteklemiyor.",
           retryable: false,
         },
         aiExecution: null,
@@ -332,13 +441,41 @@ export class ChatService {
     try {
       const chatPort = this.chatPort;
       const result = await runWithTimeoutAndAbort(
-        () => chatPort.complete(chatRequest, this.taskProfile),
+        () =>
+          chatPort.complete(
+            chatRequest,
+            this.taskProfile,
+            input.signal === undefined ? undefined : { signal: input.signal },
+          ),
         this.taskProfile.timeoutMs,
         input.signal,
       );
 
       if (input.signal?.aborted) {
         return { kind: "aborted" };
+      }
+
+      const toolStatusEvents: ChatSseToolStatusEvent[] = [];
+      // Even on a general knowledge turn, if a rogue/injected model tries to invoke a tool
+      // (e.g. from "şu aracı çağır" inside source text), enforce and audit denial on the server.
+      if (result.toolCallCandidate !== undefined) {
+        const denied = await this.toolExecutor.executeCandidate({
+          session: input.session,
+          threadId: threadIdForAudit,
+          messageId: messageIdForAudit,
+          threadScope: {
+            departmentId: input.threadScope.departmentId,
+            termId: input.threadScope.termId,
+          },
+          candidate: result.toolCallCandidate,
+          toolsPermittedForTurn: false,
+          callsUsedInTurn: 0,
+          maxCallsPerTurn: this.maxToolCallsPerTurn,
+          now: input.now,
+          generateAuditId: generateUuid,
+        });
+        toolStatusEvents.push(denied.sseStatus);
+        input.onToolStatus?.(denied.sseStatus);
       }
 
       const audited = auditModelOutput(result, chunks);
@@ -364,6 +501,7 @@ export class ChatService {
             uncertaintyFlag: true,
             uncertaintyReason: audited.reason,
             toolNamesUsed: [],
+            toolStatusEvents,
             aiExecution: audited.aiExecution,
           },
         };
@@ -377,19 +515,183 @@ export class ChatService {
           uncertaintyFlag: false,
           uncertaintyReason: null,
           toolNamesUsed: [],
+          toolStatusEvents,
           aiExecution: audited.aiExecution,
         },
       };
     } catch (error) {
-      if (error instanceof RequestAbortedError || input.signal?.aborted) {
+      if (isAbortLikeError(error) || input.signal?.aborted) {
         return { kind: "aborted" };
       }
-      // ChatCompletionPort / AiPortError does not expose the connected provider's execution mode
-      // (mock/local/hosted) on failure; never mislabel a connected provider as "disabled" or fabricate a mode.
       return {
         kind: "error",
         error: mapProviderError(error),
-        aiExecution: null,
+        aiExecution: executionFromError(error),
+      };
+    }
+  }
+
+  private async runPersonalToolTurn(params: {
+    readonly input: GenerateChatReplyInput;
+    readonly threadIdForAudit: string;
+    readonly messageIdForAudit: string | null;
+  }): Promise<GenerateChatReplyOutcome> {
+    const { input, threadIdForAudit, messageIdForAudit } = params;
+    const chatPort = this.chatPort!;
+    const toolResults: ChatToolResultItem[] = [];
+    const toolNamesUsed: string[] = [];
+    const toolStatusEvents: ChatSseToolStatusEvent[] = [];
+
+    try {
+      let callsUsed = 0;
+
+      for (let step = 0; step <= this.maxToolCallsPerTurn; step += 1) {
+        const allowMoreTools = callsUsed < this.maxToolCallsPerTurn && toolResults.length === 0;
+        const request = buildPersonalToolChatRequest(
+          input.question,
+          allowMoreTools ? PERSONAL_TOOL_DEFINITIONS : [],
+          toolResults,
+        );
+
+        const result = await runWithTimeoutAndAbort(
+          () =>
+            chatPort.complete(
+              request,
+              this.taskProfile,
+              input.signal === undefined ? undefined : { signal: input.signal },
+            ),
+          this.taskProfile.timeoutMs,
+          input.signal,
+        );
+
+        if (input.signal?.aborted) {
+          return { kind: "aborted" };
+        }
+
+        if (!isAiExecution(result.execution)) {
+          return {
+            kind: "error",
+            error: {
+              code: "AI_INVALID_RESPONSE",
+              message: "Yanıt servisi geçersiz yürütme bilgisi döndürdü.",
+              retryable: true,
+            },
+            aiExecution: null,
+          };
+        }
+
+        if (result.toolCallCandidate !== undefined) {
+          const outcome = await this.toolExecutor.executeCandidate({
+            session: input.session,
+            threadId: threadIdForAudit,
+            messageId: messageIdForAudit,
+            threadScope: {
+              departmentId: input.threadScope.departmentId,
+              termId: input.threadScope.termId,
+            },
+            candidate: result.toolCallCandidate,
+            toolsPermittedForTurn: true,
+            callsUsedInTurn: callsUsed,
+            maxCallsPerTurn: this.maxToolCallsPerTurn,
+            now: input.now,
+            generateAuditId: generateUuid,
+          });
+
+          toolStatusEvents.push(outcome.sseStatus);
+          input.onToolStatus?.(outcome.sseStatus);
+
+          if (!outcome.allowed) {
+            return {
+              kind: "reply",
+              reply: {
+                content:
+                  "İstenen araç çağrısı güvenlik ve yetki denetiminden geçemediği için reddedildi. Yalnızca kendi oturumunuzdaki izinli kişisel bilgiler okunabilir.",
+                citations: [],
+                uncertaintyFlag: true,
+                uncertaintyReason: "unverified_model_output",
+                toolNamesUsed,
+                toolStatusEvents,
+                aiExecution: result.execution,
+              },
+            };
+          }
+
+          callsUsed += 1;
+          toolResults.push(outcome.toolResult);
+          if (!toolNamesUsed.includes(outcome.toolResult.toolName)) {
+            toolNamesUsed.push(outcome.toolResult.toolName);
+          }
+          continue;
+        }
+
+        const audited = auditModelOutput(result, [], { verifiedToolResults: toolResults });
+        if (audited.kind === "invalid_execution") {
+          return {
+            kind: "error",
+            error: {
+              code: "AI_INVALID_RESPONSE",
+              message: "Yanıt servisi geçersiz yürütme bilgisi döndürdü.",
+              retryable: true,
+            },
+            aiExecution: null,
+          };
+        }
+
+        if (audited.kind === "uncertain") {
+          const unavailableTool = toolResults.find((item) => item.status === "unavailable");
+          const message =
+            audited.reason === "personal_tools_unavailable" && unavailableTool !== undefined
+              ? unavailableTool.summary
+              : "Kişisel bilgi yanıtı doğrulanamadığı için gösterilemedi. Başvurularım ekranından güncel durumunuzu kontrol edebilirsiniz.";
+          return {
+            kind: "reply",
+            reply: {
+              content: message,
+              citations: [],
+              uncertaintyFlag: true,
+              uncertaintyReason: audited.reason,
+              toolNamesUsed,
+              toolStatusEvents,
+              aiExecution: audited.aiExecution,
+            },
+          };
+        }
+
+        return {
+          kind: "reply",
+          reply: {
+            content: audited.content,
+            citations: audited.citations,
+            uncertaintyFlag: false,
+            uncertaintyReason: null,
+            toolNamesUsed,
+            toolStatusEvents,
+            aiExecution: audited.aiExecution,
+          },
+        };
+      }
+
+      return {
+        kind: "reply",
+        reply: {
+          content:
+            "Bu tur için izin verilen araç çağrısı sınırı aşıldığından işlem durduruldu. Lütfen sorunuzu daha net bir şekilde tekrar sorun.",
+          citations: [],
+          uncertaintyFlag: true,
+          uncertaintyReason: "unverified_model_output",
+          toolNamesUsed,
+          toolStatusEvents,
+          aiExecution: buildDisabledExecution(this.taskProfile),
+        },
+      };
+    } catch (error) {
+      if (isAbortLikeError(error) || input.signal?.aborted) {
+        return { kind: "aborted" };
+      }
+      return {
+        kind: "error",
+        error: mapProviderError(error),
+        aiExecution: executionFromError(error),
       };
     }
   }
