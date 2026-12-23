@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type {
   AiExecution,
@@ -189,6 +189,26 @@ export function ChatPage({ context }: { readonly context: PageContext }) {
   const [feedbackOpenFor, setFeedbackOpenFor] = useState<string | null>(null);
   const [feedbackSentIds, setFeedbackSentIds] = useState<ReadonlySet<string>>(() => new Set());
 
+  const logRef = useRef<HTMLDivElement>(null);
+  const followLatestRef = useRef(true);
+  const loadedThreadRef = useRef<string | null>(null);
+  const openedThreadRef = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    followLatestRef.current = true;
+  }, [selectedThreadId]);
+
+  useLayoutEffect(() => {
+    const log = logRef.current;
+    if (log && followLatestRef.current) log.scrollTop = log.scrollHeight;
+    if (log && selectedThreadId && loadedThreadRef.current === selectedThreadId && openedThreadRef.current !== selectedThreadId) {
+      openedThreadRef.current = selectedThreadId;
+      if (window.matchMedia("(max-width: 1023px)").matches && messages.length > 0) {
+        log.scrollIntoView({ block: "center" });
+      }
+    }
+  }, [selectedThreadId, messages, messagesLoading, streamDraft]);
+
   const streamAbortRef = useRef<AbortController | null>(null);
   const loadAbortRef = useRef<AbortController | null>(null);
   const turnKeyTrackerRef = useRef<ChatTurnKeyTracker>(new ChatTurnKeyTracker());
@@ -235,14 +255,21 @@ export function ChatPage({ context }: { readonly context: PageContext }) {
 
     setMessagesLoading(true);
     setMessagesError("");
-    const result = await listChatMessages(threadId, undefined, controller.signal);
-    if (controller.signal.aborted) return;
-    if (!result.ok) {
-      setMessagesError(result.message);
-      setMessagesLoading(false);
-      return;
-    }
-    setMessages(result.data.items);
+    const items: ChatMessageItem[] = [];
+    let cursor: string | undefined;
+    do {
+      const result = await listChatMessages(threadId, cursor, controller.signal);
+      if (controller.signal.aborted) return;
+      if (!result.ok) {
+        setMessagesError(result.message);
+        setMessagesLoading(false);
+        return;
+      }
+      items.push(...result.data.items);
+      cursor = result.data.hasMore ? result.data.nextCursor ?? undefined : undefined;
+    } while (cursor !== undefined);
+    loadedThreadRef.current = threadId;
+    setMessages(items);
     setMessagesLoading(false);
   }, []);
 
@@ -445,10 +472,10 @@ export function ChatPage({ context }: { readonly context: PageContext }) {
         </div>
       </section>
 
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-[18rem_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 gap-6 pb-48 lg:grid-cols-[18rem_minmax(0,1fr)] lg:pb-0">
         {/* Sohbet listesi */}
-        <aside aria-label="Sohbet listesi" className="min-w-0">
-          <Card className="p-4">
+        <aside aria-label="Sohbet listesi" className="order-2 min-w-0 lg:order-1">
+          <Card className="p-4 lg:max-h-[65dvh] lg:overflow-y-auto">
             <CardHeader className="p-0 pb-3">
               <div className="flex items-center justify-between gap-2">
                 <CardTitle className="text-base">Sohbetler</CardTitle>
@@ -522,13 +549,20 @@ export function ChatPage({ context }: { readonly context: PageContext }) {
         </aside>
 
         {/* Mesajlar ve soru alanı */}
-        <section aria-label="Sohbet akışı" className="min-w-0 space-y-4">
+        <section aria-label="Sohbet akışı" className="order-1 min-w-0 space-y-4 lg:order-2">
           <Card className="p-4 sm:p-6">
             <div
+              ref={logRef}
               role="log"
+              tabIndex={0}
+              aria-label="Sohbet mesajları"
               aria-live="polite"
               aria-relevant="additions text"
-              className="space-y-4"
+              onScroll={(event) => {
+                const log = event.currentTarget;
+                followLatestRef.current = log.scrollHeight - log.scrollTop - log.clientHeight < 48;
+              }}
+              className="max-h-[55dvh] space-y-4 overflow-y-auto overscroll-contain pr-1 focus-visible:outline-2 focus-visible:outline-ring"
             >
               {messagesError.length > 0 && (
                 <p
@@ -639,6 +673,7 @@ export function ChatPage({ context }: { readonly context: PageContext }) {
                               type="button"
                               variant="outline"
                               size="sm"
+                              className="min-h-11"
                               onClick={() => setFeedbackOpenFor(message.messageId)}
                             >
                               Yanıtı bildir
@@ -741,7 +776,7 @@ export function ChatPage({ context }: { readonly context: PageContext }) {
 
             {/* Soru giriş formu */}
             <form
-              className="mt-5 space-y-3 border-t border-border pt-4"
+              className="fixed inset-x-0 bottom-0 z-30 space-y-2 border-t border-border bg-background p-3 shadow-lg lg:sticky lg:mt-5 lg:space-y-3 lg:p-0 lg:pb-2 lg:pt-4"
               onSubmit={(event) => {
                 void handleSubmit(event);
               }}
@@ -761,12 +796,12 @@ export function ChatPage({ context }: { readonly context: PageContext }) {
                     setStoppedNotice(false);
                   }}
                   placeholder="Staj kuralları, belgeler veya takvim hakkında kısa bir soru yazın…"
-                  className="min-h-24 w-full rounded-md border border-input bg-background px-3 py-2 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  className="min-h-12 w-full rounded-md lg:min-h-24 border border-input bg-background px-3 py-2 text-base text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   required
                 />
               </div>
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="text-[13px] text-muted-foreground">
+                <p className="hidden text-[13px] text-muted-foreground lg:block">
                   Yanıtlar kaynak gösterilerek sunulur; kesin akademik karar staj komisyonundadır.
                 </p>
                 <div className="flex flex-wrap gap-2">

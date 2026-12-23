@@ -218,6 +218,12 @@ describe("question classification & conflict detection", () => {
     expect(classifyQuestion("IME basvurusu nasil yapilir?")).toEqual({ kind: "out_of_scope", topicHint: "ime" });
     expect(classifyQuestion("isletmede mesleki egitim nedir?")).toEqual({ kind: "out_of_scope", topicHint: "ime" });
 
+    for (const question of ["Belgelerim tamam mı?", "BELGELERIM TAMAM MI?", "evraklarım tamam mı", "EVRAKLARIM TAMAM MI", "Belge kontrol listemi göster", "belge kontrol listemi goster"]) {
+      expect(classifyQuestion(question)).toEqual({ kind: "personal", subKind: "own_status" });
+    }
+    expect(classifyQuestion("Staj için hangi belgeler gerekli?")).toEqual({ kind: "internship_general" });
+    expect(classifyQuestion("Ayşe'nin belgeleri tamam mı?")).toEqual({ kind: "personal", subKind: "cross_student" });
+
     expect(classifyQuestion("Başvurum ne durumda?")).toEqual({ kind: "personal", subKind: "own_status" });
     expect(classifyQuestion("basvurum ne durumda")).toEqual({ kind: "personal", subKind: "own_status" });
     expect(classifyQuestion("Belgemde eksik var mı?")).toEqual({ kind: "personal", subKind: "own_status" });
@@ -796,6 +802,40 @@ describe("Personal tools security, read-only boundaries, and ToolCallAudit", () 
       { toolName: "getMyDocumentChecklist", decision: "allowed", policyReason: "allowed", sessionUserId: studentSession.actor.userId },
       { toolName: "getMyDeadlineSummary", decision: "allowed", policyReason: "allowed", sessionUserId: studentSession.actor.userId },
     ]);
+  });
+
+  it("summarizes missing, pending, blocking, uncertain and failed documents without promising approval", async () => {
+    const { PersonalToolExecutor } = await import("./index.js");
+    let result: import("./index.js").DocumentChecklistResult = { status: "no_application" };
+    const executor = new PersonalToolExecutor({
+      async getMyApplicationStatus() { return { found: false, applications: [], missingProfileFields: [] }; },
+      async getMyDeadlineSummary() { return { hasPublishedDeadline: false, events: [], unpublishedNotice: "" }; },
+      documentChecklist: { async getMyDocumentChecklist() { return result; } },
+    }, undefined);
+    const ask = () => executor.executeCandidate({
+      session: studentSession, threadId: "thread", messageId: null, threadScope,
+      candidate: { name: "getMyDocumentChecklist", arguments: {} }, toolsPermittedForTurn: true,
+      callsUsedInTurn: 0, maxCallsPerTurn: 2, now, generateAuditId: () => "audit",
+    });
+    expect(await ask()).toMatchObject({ allowed: true, toolResult: { summary: expect.stringContaining("başvurusu bulunamadı") } });
+    result = { status: "unavailable", reason: "Belge kontrol listesi şu an kullanılamıyor." };
+    expect(await ask()).toMatchObject({ toolResult: { status: "unavailable" } });
+    const base = { required: true, uploaded: true, currentVersionNumber: 1, analysisStatus: "completed",
+      blockingIssuesCount: 0, aiWarningsCount: 0, uncertainCount: 0, technicalErrorCount: 0 };
+    result = { status: "available", applicationId: "app", items: [
+      { ...base, documentType: "Eksik", uploaded: false },
+      { ...base, documentType: "Bekleyen", analysisStatus: "running" },
+      { ...base, documentType: "Blok", blockingIssuesCount: 1 },
+      { ...base, documentType: "Uyarı", aiWarningsCount: 1, uncertainCount: 1 },
+      { ...base, documentType: "Hata", analysisStatus: "failed", technicalErrorCount: 1 },
+      { ...base, documentType: "İsteğe bağlı", required: false, uploaded: false },
+    ] };
+    const outcome = await ask();
+    if (!outcome.allowed) throw new Error("Araç reddedildi.");
+    for (const text of ["Eksik zorunlu belgeler: Eksik", "Analizi süren veya bekleyen belgeler: Bekleyen",
+      "Düzeltilmesi gereken belgeler: Blok", "Uyarı veya belirsiz bulgu bulunan belgeler: Uyarı",
+      "Teknik hata nedeniyle tekrar kontrol edilmesi gereken belgeler: Hata", "İsteğe bağlı isteğe bağlı",
+      "Başvurunun onayına komisyon karar verir"]) expect(outcome.toolResult.summary).toContain(text);
   });
 
   it("denies model-injected studentId, extra args, unknown tools, commission calls, prompt-injected source tools, and third-person named queries", async () => {

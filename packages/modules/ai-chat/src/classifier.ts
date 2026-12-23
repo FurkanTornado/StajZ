@@ -55,6 +55,8 @@ const DIRECT_OWN_PERSONAL_PATTERNS: readonly RegExp[] = [
   unicodeWord("(?:incelendi|degerlendirildi|sonuclandi)\\s+mi"),
   unicodeWord("durumum(?:u|un|da|dan|a)?"),
   unicodeWord("eksiklerim(?:i|in|de|den|e)?"),
+  unicodeWord("(?:belgelerim|evraklarim)\\s+tamam\\s+mi"),
+  unicodeWord("belge\\s+kontrol\\s+listemi\\s+goster"),
   unicodeWord("profilim(?:i|in|de|den|e)?"),
   unicodePrefix("(?:benim|kendi)\\s+(?:durum|eksik|profil|hesab|kayd|kayit)"),
 ];
@@ -65,6 +67,7 @@ const OWN_RECORD_REFERENCE_PATTERNS: readonly RegExp[] = [
   unicodeWord("basvurularim(?:i|in|da|dan|a)?"),
   unicodeWord("belgem(?:i|in|de|den|e|le)?"),
   unicodeWord("belgelerim(?:i|in|de|den|e)?"),
+  unicodeWord("evraklarim(?:i|in|de|den|a)?"),
   unicodeWord("dosyam(?:i|in|da|dan|a)?"),
   unicodeWord("dosyalarim(?:i|in|da|dan|a)?"),
   unicodePrefix("(?:benim|kendi)\\s+(?:basvuru|belge|dosya|defter|rapor)"),
@@ -75,7 +78,7 @@ const OWN_RECORD_REFERENCE_PATTERNS: readonly RegExp[] = [
 const OWN_PERSONAL_STATE_CUES: readonly RegExp[] = [
   unicodePrefix("ne\\s+durumda|durumu\\s+(?:ne|nedir|nasil)|hangi\\s+asama|ne\\s+asama|asamada|ne\\s+oldu|nasil\\s+gidiyor"),
   unicodePrefix("sonucu|sonuc\\s+(?:ne|nedir|cikti)"),
-  unicodePrefix("eksik|(?:sorun|hata|problem|not|yorum|geri\\s+bildirim)\\s+var\\s+mi|tam\\s+mi|gecerli\\s+mi|uygun\\s+mu|dogru\\s+mu"),
+  unicodePrefix("eksik|(?:sorun|hata|problem|not|yorum|geri\\s+bildirim)\\s+var\\s+mi|tam(?:am)?\\s+mi|gecerli\\s+mi|uygun\\s+mu|dogru\\s+mu"),
   unicodePrefix("onayland|onaylanmis|onay\\s+(?:ald|bekl|durum)|onayda\\s+mi|onaylad"),
   unicodePrefix("reddedild|reddedilmis|ret\\s+(?:edild|geldi|aldi|mi)|reddett"),
   unicodePrefix("kabul\\s+(?:edild|edilmis|oldu|gor)"),

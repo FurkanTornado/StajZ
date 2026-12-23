@@ -281,16 +281,17 @@ postgresSuite("G10-P02 real PostgreSQL: personal tools, ToolCallAudit, persisten
       expect(statusText).toContain(companyATag);
       expect(statusText).not.toContain(companyBTag);
 
-      // 1b) getMyDocumentChecklist -> Stage 1 returns "şu an kullanılamıyor", NOT empty/fabricated list
+      // 1b) getMyDocumentChecklist reads the owned application rule profile
       const docRes = await ask(studentA, threadAId, "Belgemde eksik var mı?");
       const docEv = parseSse(docRes.body);
       expect(docEv.find((e) => e.event === "tool_status")?.data).toMatchObject({
         toolName: "getMyDocumentChecklist",
-        status: "unavailable",
+        status: "ok",
       });
       const docText = docEv.filter((e) => e.event === "delta").map((e) => e.data.text).join("");
-      expect(docText).toContain("şu an kullanılamıyor");
-      expect(docEv.find((e) => e.event === "uncertainty")?.data.reason).toBe("personal_tools_unavailable");
+      expect(docText).toContain("Eksik zorunlu belgeler: EK-1");
+      expect(docText).toContain("isteğe bağlı");
+      expect(docText).not.toContain(companyBTag);
 
       // 1c) getMyDeadlineSummary -> returns published deadline, never leaks unpublished 2027-06-21
       const dlRes = await ask(studentA, threadAId, "Son başvuru tarihim ne zaman?");

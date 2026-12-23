@@ -57,11 +57,14 @@ export type StudentApplicationStatusResult = {
 
 export type DocumentChecklistItem = {
   readonly documentType: string;
+  readonly required: boolean;
   readonly uploaded: boolean;
   readonly currentVersionNumber: number | null;
   readonly analysisStatus: string | null;
   readonly blockingIssuesCount: number;
   readonly aiWarningsCount: number;
+  readonly uncertainCount: number;
+  readonly technicalErrorCount: number;
 };
 
 export type DocumentChecklistResult =
@@ -70,6 +73,7 @@ export type DocumentChecklistResult =
       readonly applicationId: string;
       readonly items: readonly DocumentChecklistItem[];
     }
+  | { readonly status: "no_application" }
   | {
       readonly status: "unavailable";
       readonly reason: string;
@@ -98,7 +102,7 @@ export interface DocumentChecklistPort {
 }
 
 /**
- * Stage 1 adapter while document tables (G08-P02) are not yet merged.
+ * Fallback for environments without a checklist data source.
  * Never fabricates or returns an empty checklist.
  */
 export class UnavailableDocumentChecklistPort implements DocumentChecklistPort {
@@ -267,6 +271,28 @@ function formatApplicationStatusSummary(result: StudentApplicationStatusResult):
     parts.push(missingText.trim());
   }
   return parts.join(" ");
+}
+
+function formatDocumentChecklist(items: readonly DocumentChecklistItem[]): string {
+  const missing = items.filter(item => item.required && !item.uploaded);
+  const pending = items.filter(item => item.uploaded && (item.analysisStatus === "queued" || item.analysisStatus === "running" || item.analysisStatus === null));
+  const blocking = items.filter(item => item.blockingIssuesCount > 0);
+  const warnings = items.filter(item => item.aiWarningsCount > 0 || item.uncertainCount > 0);
+  const errors = items.filter(item => item.technicalErrorCount > 0 || item.analysisStatus === "failed" || item.analysisStatus === "cancelled");
+  const names = (list: readonly DocumentChecklistItem[]) => list.map(item => item.documentType).join(", ");
+  const parts = [
+    missing.length || pending.length || blocking.length || errors.length
+      ? "Belge kontrolünüz henüz tamamlanmadı."
+      : "Zorunlu belgelerinizde eksik veya gönderimi engelleyen bulgu görünmüyor.",
+    missing.length ? `Eksik zorunlu belgeler: ${names(missing)}.` : "",
+    pending.length ? `Analizi süren veya bekleyen belgeler: ${names(pending)}.` : "",
+    blocking.length ? `Düzeltilmesi gereken belgeler: ${names(blocking)}.` : "",
+    warnings.length ? `Uyarı veya belirsiz bulgu bulunan belgeler: ${names(warnings)}; bunlar tek başına gönderimi engellemez.` : "",
+    errors.length ? `Teknik hata nedeniyle tekrar kontrol edilmesi gereken belgeler: ${names(errors)}.` : "",
+    ...items.filter(item => !item.required && !item.uploaded).map(item => `${item.documentType} isteğe bağlı.`),
+    "Başvurunun onayına komisyon karar verir.",
+  ];
+  return parts.filter(Boolean).join(" ");
 }
 
 function formatDeadlineSummary(result: DeadlineSummaryResult): string {
@@ -480,12 +506,9 @@ export class PersonalToolExecutor {
           },
         };
       }
-      const summary =
-        checklist.items.length === 0
-          ? "Başvurunuz için yüklenmiş belge kaydı bulunmuyor."
-          : `Belge kontrol özeti: ${checklist.items
-              .map((item) => `${item.documentType} (${item.uploaded ? "yüklendi" : "eksik"})`)
-              .join(", ")}.`;
+      const summary = checklist.status === "no_application"
+        ? "Oturumunuza ait bu dönem ve bölümde kayıtlı bir staj başvurusu bulunamadı."
+        : formatDocumentChecklist(checklist.items);
       return {
         allowed: true,
         toolResult: {
@@ -493,8 +516,7 @@ export class PersonalToolExecutor {
           status: "ok",
           summary,
           data: {
-            applicationId: checklist.applicationId,
-            itemCount: checklist.items.length,
+            ...(checklist.status === "available" ? { applicationId: checklist.applicationId, itemCount: checklist.items.length } : {}),
           },
         },
         sseStatus: {

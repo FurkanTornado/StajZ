@@ -25,7 +25,7 @@ import type {
   ToolCallAuditEntry,
   ToolCallAuditPort,
 } from "@stajz/ai-chat";
-import { UnavailableDocumentChecklistPort } from "@stajz/ai-chat";
+import { PostgresDocumentChecklistPort } from "./chat-document-checklist.js";
 import type {
   AiExecution,
   ChatCitation,
@@ -1672,7 +1672,7 @@ export class PostgresPersonalToolsRepository implements PersonalToolsDataPort {
     private readonly pool: Pool,
     documentChecklist?: DocumentChecklistPort,
   ) {
-    this.documentChecklist = documentChecklist ?? new UnavailableDocumentChecklistPort();
+    this.documentChecklist = documentChecklist ?? new PostgresDocumentChecklistPort(pool);
   }
 
   async getMyApplicationStatus(input: {
