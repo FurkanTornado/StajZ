@@ -26,6 +26,8 @@ export function AdminUsersPanel({
   const [accountHandle, setAccountHandle] = useState("");
   const [newRole, setNewRole] = useState<Role>("student");
   const [newDeptId, setNewDeptId] = useState(departments[0]?.id ?? "");
+  const [studentNumber, setStudentNumber] = useState("");
+  const [contactEmail, setContactEmail] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   // Düzenleme formu
@@ -78,6 +80,7 @@ export function AdminUsersPanel({
         roles: [newRole],
         assignedDepartmentIds,
         ...(newRole === "student" ? { departmentId } : {}),
+        ...(newRole === "student" ? { studentNumber, contactEmail } : {}),
         isSynthetic: true,
       },
     });
@@ -89,6 +92,8 @@ export function AdminUsersPanel({
     }
     setDisplayName("");
     setAccountHandle("");
+    setStudentNumber("");
+    setContactEmail("");
     setFeedback("Yeni demo hesabı eklendi.");
     await loadUsers();
   }
@@ -178,6 +183,18 @@ export function AdminUsersPanel({
                     ))}
                   </select>
                 </div>
+              )}
+              {newRole === "student" && (
+                <>
+                  <div className="space-y-1.5">
+                    <label htmlFor="user-new-student-number" className="text-sm font-semibold">Öğrenci numarası</label>
+                    <Input id="user-new-student-number" value={studentNumber} onChange={(e) => setStudentNumber(e.target.value)} maxLength={80} required />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label htmlFor="user-new-contact-email" className="text-sm font-semibold">İletişim e-postası</label>
+                    <Input id="user-new-contact-email" type="email" value={contactEmail} onChange={(e) => setContactEmail(e.target.value)} maxLength={254} required />
+                  </div>
+                </>
               )}
             </div>
             <div>

@@ -161,6 +161,10 @@ async function restoreSeededKnowledgeState(dbUrl: string): Promise<void> {
       [SEEDED_RSV_IDS],
     );
     await database.pool.query(
+      "DELETE FROM rule_set_document_types WHERE rule_set_version_id <> ALL($1::uuid[])",
+      [SEEDED_RSV_IDS],
+    );
+    await database.pool.query(
       "DELETE FROM rule_set_versions WHERE status = 'draft' AND id <> ALL($1::uuid[])",
       [SEEDED_RSV_IDS],
     );
@@ -669,13 +673,13 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
         },
       })).statusCode).toBe(415);
 
-      // 415 multipart rejected
+      // Multipart upload stays closed in this API fixture because no explicit scanner/storage adapter is configured.
       expect((await harness.app.inject({
         method: "POST",
         url: "/api/v1/admin/knowledge/documents",
         headers: { ...authHeaders(admin), "content-type": "multipart/form-data; boundary=---test" },
         payload: "-----test--",
-      })).statusCode).toBe(415);
+      })).statusCode).toBe(503);
 
       // 422 GR-020 external AI transfer & unknown setting key
       expect((await harness.app.inject({

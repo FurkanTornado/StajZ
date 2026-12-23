@@ -64,3 +64,5 @@ service-account*.json
 /postgres-data/
 /mysql-data/
 /redis-data/
+*.pid
+.local-storage/

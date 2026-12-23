@@ -232,6 +232,7 @@ export class KnowledgeService {
   async createDocumentOrVersion(
     ctx: MutationContext,
     input: CreateAdminKnowledgeDocumentBody,
+    storageObjectId?: string,
   ): Promise<CreateAdminKnowledgeDocumentResponse> {
     assertAdmin(ctx.actor);
 
@@ -294,6 +295,7 @@ export class KnowledgeService {
     }
 
     return await this.ports.knowledge.createDocumentOrVersion({
+      ...(storageObjectId === undefined ? {} : { storageObjectId }),
       ...(input.knowledgeDocId === undefined ? {} : { knowledgeDocId: input.knowledgeDocId }),
       ...(institutionId === undefined ? {} : { institutionId }),
       departmentId,

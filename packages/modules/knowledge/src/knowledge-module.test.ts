@@ -99,6 +99,25 @@ function makePorts(overrides: Partial<KnowledgeModulePorts> = {}): KnowledgeModu
 }
 
 describe("knowledge module isolation and domain rules", () => {
+  it("requires student profile fields and passes them through atomic account creation", async () => {
+    const createdUser = {
+      id: "00000000-0000-4000-8000-000000000999", accountHandle: "student-new", displayName: "Öğrenci Yeni",
+      isSynthetic: true, active: true, version: 1, departmentId: DEPT_A, roles: ["student" as const], assignedDepartmentIds: [DEPT_A],
+      assignments: [{ role: "student" as const, departmentId: DEPT_A }],
+    };
+    const createSyntheticUser = vi.fn(async () => createdUser);
+    const ports = makePorts({ adminUsers: {
+      listUsers: vi.fn(async () => ({ items: [], hasMore: false })),
+      findUserById: vi.fn(async () => null), createSyntheticUser, updateUserRoles: vi.fn(async () => createdUser),
+    } });
+    const service = new AdminUserService(ports);
+    const ctx = { actor: adminActor, requestId: "request-user", now: new Date("2026-12-23T12:00:00.000Z") };
+    const base = { displayName: "Öğrenci Yeni", accountHandle: "student-new", roles: ["student" as const], assignedDepartmentIds: [], departmentId: DEPT_A, isSynthetic: true };
+    await expect(service.createUser(ctx, base)).rejects.toMatchObject({ statusCode: 422, publicCode: "STUDENT_PROFILE_REQUIRED" });
+    await service.createUser(ctx, { ...base, studentNumber: "SYN-A-009", contactEmail: "student-new@example.invalid" });
+    expect(createSyntheticUser).toHaveBeenCalledWith(expect.objectContaining({ studentNumber: "SYN-A-009", contactEmail: "student-new@example.invalid" }));
+  });
+
   it("never imports Fastify or Drizzle inside packages/modules/knowledge", async () => {
     const dir = new URL(".", import.meta.url);
     const files = (await readdir(dir)).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"));

@@ -14,6 +14,7 @@ export type DocumentReadiness = {
 };
 export interface SubmissionEvidencePort {
   read(applicationId: string): Promise<DocumentReadiness>;
+  readMany?(applicationIds: readonly string[]): Promise<Map<string, DocumentReadiness>>;
 }
 export const pendingDocuments: SubmissionEvidencePort = {
   async read() {
@@ -193,12 +194,15 @@ export class InternshipsService {
   async list(tx: InternshipsTransaction, actor: ActorContext, query: ListQuery) {
     student(actor);
     const page = await tx.list(actor.userId, query);
-    return { ...page, items: await Promise.all(page.items.map(async app => {
-      const evidence = await this.evidence.read(app.id);
+    const evidenceByApplication = this.evidence.readMany
+      ? await this.evidence.readMany(page.items.map(app => app.id))
+      : new Map(await Promise.all(page.items.map(async app => [app.id, await this.evidence.read(app.id)] as const)));
+    return { ...page, items: page.items.map(app => {
+      const evidence = evidenceByApplication.get(app.id) ?? { documentsSummary: [], documentsReady: false, blocksSubmission: false, blockingIssuesCount: 0, aiWarningsCount: 0, uncertainCount: 0, technicalErrorCount: 0 };
       return { id: app.id, status: app.status, termId: app.termId, departmentId: app.departmentId,
         internshipType: app.internshipType, companyName: app.company?.name ?? null, updatedAt: app.updatedAt,
         version: app.version, blockingIssuesCount: evidence.blockingIssuesCount, aiWarningsCount: evidence.aiWarningsCount };
-    })) };
+    }) };
   }
   async events(tx: InternshipsTransaction, actor: ActorContext, id: string, query: ListQuery) {
     await this.detail(tx, actor, id);
