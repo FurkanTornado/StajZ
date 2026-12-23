@@ -7,6 +7,7 @@ import { buildSyntheticEk1Pdf, buildSyntheticScanPng } from "./mock-fixtures.js"
 import type {
   AiExecution,
   AnalysisJobDetailResponse,
+  ApplicationDocumentsResponse,
   CreateAnalysisJobRequest,
   CreateAnalysisJobResponse,
   DocumentCheckClient,
@@ -257,7 +258,6 @@ function buildPdfScenario(documentId: string): ScenarioDataset {
           analysisStatus: "completed",
           aiExecution: MOCK_AI,
           createdAt: "2027-06-02T11:30:00Z",
-          fileNameSafe: "EK-1-formu-v2.pdf",
         },
         {
           versionId: "ver-pdf-1",
@@ -271,7 +271,6 @@ function buildPdfScenario(documentId: string): ScenarioDataset {
           analysisStatus: "completed",
           aiExecution: MOCK_AI,
           createdAt: "2027-06-01T09:15:00Z",
-          fileNameSafe: "EK-1-formu-v1-eski.pdf",
         },
       ],
     },
@@ -350,7 +349,6 @@ function buildImageScenario(documentId: string): ScenarioDataset {
           analysisStatus: "completed",
           aiExecution: MOCK_AI,
           createdAt: "2027-06-03T10:00:00Z",
-          fileNameSafe: "ek1-tarama-v2.png",
         },
         {
           versionId: "ver-img-1",
@@ -364,7 +362,6 @@ function buildImageScenario(documentId: string): ScenarioDataset {
           analysisStatus: "completed",
           aiExecution: MOCK_AI,
           createdAt: "2027-06-01T14:20:00Z",
-          fileNameSafe: "ek1-tarama-v1.png",
         },
       ],
     },
@@ -492,7 +489,6 @@ function buildDocxScenario(documentId: string): ScenarioDataset {
           analysisStatus: "completed",
           aiExecution: MOCK_AI,
           createdAt: "2027-06-01T10:15:00Z",
-          fileNameSafe: "Dilekce.docx",
         },
         {
           versionId: "ver-docx-2",
@@ -506,7 +502,6 @@ function buildDocxScenario(documentId: string): ScenarioDataset {
           analysisStatus: "completed",
           aiExecution: MOCK_AI,
           createdAt: "2027-06-02T08:40:00Z",
-          fileNameSafe: "Dilekce-v2.docx",
         },
       ],
     },
@@ -739,7 +734,6 @@ function buildXlsxScenario(documentId: string): ScenarioDataset {
           analysisStatus: "completed",
           aiExecution: MOCK_AI,
           createdAt: "2027-06-01T11:00:00Z",
-          fileNameSafe: "Calisma-takvimi.xlsx",
         },
       ],
     },
@@ -906,7 +900,7 @@ function makeJob(
     status,
     ruleSetVersionId: "rsv-2027-yaz-v1",
     policyVersionId: "pol-2027-v1",
-    analysisProfileVersion: "apv-mock-1",
+    analysisProfileVersion: 1,
     triggerKind: runNumber > 1 ? "manual_retry" : "auto_upload",
     requiresHumanReview: status === "failed",
     ...(errorSummary !== undefined ? { errorSummary } : {}),
@@ -916,7 +910,10 @@ function makeJob(
   };
 }
 
-export function createMockDocumentCheckClient(scenarioParam?: string): DocumentCheckClient {
+export function createMockDocumentCheckClient(
+  scenarioParam?: string,
+  defaultDocumentId = "doc-mock-1",
+): DocumentCheckClient {
   const scenario = (scenarioParam ?? "pdf") as MockScenarioId;
   const pollCounts = new Map<string, number>();
   let retryCounter = 0;
@@ -950,7 +947,7 @@ export function createMockDocumentCheckClient(scenarioParam?: string): DocumentC
         versions: {
           ...base.versions,
           items: [
-            { ...first, activeJobId: "job-mock-queued", analysisStatus: "queued" },
+            { ...first, analysisStatus: "queued" },
             ...base.versions.items.slice(1),
           ],
         },
@@ -971,7 +968,7 @@ export function createMockDocumentCheckClient(scenarioParam?: string): DocumentC
         versions: {
           ...base.versions,
           items: [
-            { ...first, activeJobId: "job-mock-failed", analysisStatus: "failed" },
+            { ...first, analysisStatus: "failed" },
             ...base.versions.items.slice(1),
           ],
         },
@@ -992,7 +989,7 @@ export function createMockDocumentCheckClient(scenarioParam?: string): DocumentC
     return base;
   }
 
-  let cachedDocId = "doc-mock-1";
+  let cachedDocId = defaultDocumentId.length > 0 ? defaultDocumentId : "doc-mock-1";
   let cachedDataset = resolveDataset(cachedDocId);
 
   function datasetFor(documentId?: string): ScenarioDataset {
@@ -1030,9 +1027,59 @@ export function createMockDocumentCheckClient(scenarioParam?: string): DocumentC
   return {
     isMockClient: true,
 
+    async getApplicationDocuments(_applicationId: string): Promise<ApplicationDocumentsResponse> {
+      maybeThrowScenarioError();
+      const versions = datasetFor().versions;
+      return {
+        items: [
+          {
+            documentId: versions.documentId,
+            applicationDocumentType: versions.applicationDocumentType,
+            currentVersionId: versions.currentVersionId,
+            versions: versions.items.map((item) => ({
+              versionId: item.versionId,
+              versionNumber: item.versionNumber,
+              fileNameSafe: `belge-v${item.versionNumber}`,
+              mimeType: item.mimeType,
+              byteSize: item.byteSize,
+              scanStatus: item.scanStatus === "infected" ? "infected" : "clean",
+              isCurrent: item.isCurrent,
+              ...(item.latestAnalysisRunId !== undefined
+                ? { latestAnalysisRunId: item.latestAnalysisRunId }
+                : {}),
+              ...(scenario === "queued" && item.isCurrent
+                ? { activeJobId: "job-mock-queued", analysisStatus: "queued" as const }
+                : item.analysisStatus === "queued" ||
+                    item.analysisStatus === "running" ||
+                    item.analysisStatus === "completed" ||
+                    item.analysisStatus === "failed" ||
+                    item.analysisStatus === "cancelled"
+                  ? { analysisStatus: item.analysisStatus }
+                  : {}),
+              createdAt: item.createdAt,
+            })),
+          },
+        ],
+        documentTypes: [],
+      };
+    },
+
     async getDocumentVersions(documentId: string): Promise<DocumentVersionsResponse> {
       maybeThrowScenarioError();
-      return datasetFor(documentId).versions;
+      const dataset = datasetFor(documentId);
+      if (scenario === "queued") {
+        const calls = pollCounts.get("__versions__") ?? 0;
+        pollCounts.set("__versions__", calls + 1);
+        const status = calls === 0 ? "queued" : calls === 1 ? "running" : "completed";
+        const first = dataset.versions.items[0];
+        if (first !== undefined) {
+          return {
+            ...dataset.versions,
+            items: [{ ...first, analysisStatus: status }, ...dataset.versions.items.slice(1)],
+          };
+        }
+      }
+      return dataset.versions;
     },
 
     async getPreviewContent(versionId: string): Promise<DocumentPreviewContentResponse> {
@@ -1068,7 +1115,7 @@ export function createMockDocumentCheckClient(scenarioParam?: string): DocumentC
         documentVersionId: versionId,
         status: "running",
         ruleSetVersionId: "rsv-2027-yaz-v1",
-        analysisProfileVersion: "apv-mock-1",
+        analysisProfileVersion: 1,
         triggerKind: "manual_retry",
         reused: false,
         aiExecution: MOCK_AI,

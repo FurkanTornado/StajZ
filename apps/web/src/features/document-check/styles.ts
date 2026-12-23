@@ -10,6 +10,10 @@ export interface ToneStyleSet {
   readonly activeSurfaceStyle: CSSProperties;
 }
 
+/**
+ * Belge üzerindeki işaret dolgusu düşük opaklık ve `mix-blend-mode: multiply` kullanır;
+ * böylece altındaki koyu belge yazısı solmaz ve okunur kalır.
+ */
 export function getToneStyles(tone: FindingTone): ToneStyleSet {
   switch (tone) {
     case "blocking":
@@ -26,12 +30,14 @@ export function getToneStyles(tone: FindingTone): ToneStyleSet {
         },
         markerStyle: {
           borderColor: "var(--destructive)",
-          backgroundColor: "color-mix(in srgb, var(--destructive-background) 62%, transparent)",
+          backgroundColor: "color-mix(in srgb, var(--destructive) 12%, transparent)",
+          mixBlendMode: "multiply",
           color: "var(--destructive)",
         },
         activeMarkerStyle: {
           borderColor: "var(--destructive)",
-          backgroundColor: "color-mix(in srgb, var(--destructive-background) 78%, transparent)",
+          backgroundColor: "color-mix(in srgb, var(--destructive) 20%, transparent)",
+          mixBlendMode: "multiply",
           boxShadow: "0 0 0 3px var(--destructive)",
           color: "var(--destructive)",
         },
@@ -62,12 +68,14 @@ export function getToneStyles(tone: FindingTone): ToneStyleSet {
         },
         markerStyle: {
           borderColor: "var(--warning)",
-          backgroundColor: "color-mix(in srgb, var(--warning-background) 62%, transparent)",
+          backgroundColor: "color-mix(in srgb, var(--warning) 14%, transparent)",
+          mixBlendMode: "multiply",
           color: "var(--warning)",
         },
         activeMarkerStyle: {
           borderColor: "var(--warning)",
-          backgroundColor: "color-mix(in srgb, var(--warning-background) 80%, transparent)",
+          backgroundColor: "color-mix(in srgb, var(--warning) 22%, transparent)",
+          mixBlendMode: "multiply",
           boxShadow: "0 0 0 3px var(--warning)",
           color: "var(--warning)",
         },
@@ -98,12 +106,14 @@ export function getToneStyles(tone: FindingTone): ToneStyleSet {
         },
         markerStyle: {
           borderColor: "var(--success)",
-          backgroundColor: "color-mix(in srgb, var(--success-background) 56%, transparent)",
+          backgroundColor: "color-mix(in srgb, var(--success) 12%, transparent)",
+          mixBlendMode: "multiply",
           color: "var(--success)",
         },
         activeMarkerStyle: {
           borderColor: "var(--success)",
-          backgroundColor: "color-mix(in srgb, var(--success-background) 78%, transparent)",
+          backgroundColor: "color-mix(in srgb, var(--success) 20%, transparent)",
+          mixBlendMode: "multiply",
           boxShadow: "0 0 0 3px var(--success)",
           color: "var(--success)",
         },
@@ -135,13 +145,15 @@ export function getToneStyles(tone: FindingTone): ToneStyleSet {
         markerStyle: {
           borderColor: "var(--foreground)",
           borderStyle: "dashed",
-          backgroundColor: "color-mix(in srgb, var(--secondary) 68%, transparent)",
+          backgroundColor: "color-mix(in srgb, var(--foreground) 10%, transparent)",
+          mixBlendMode: "multiply",
           color: "var(--foreground)",
         },
         activeMarkerStyle: {
           borderColor: "var(--primary)",
           borderStyle: "dashed",
-          backgroundColor: "color-mix(in srgb, var(--secondary) 86%, transparent)",
+          backgroundColor: "color-mix(in srgb, var(--primary) 16%, transparent)",
+          mixBlendMode: "multiply",
           boxShadow: "0 0 0 3px var(--ring)",
           color: "var(--foreground)",
         },
@@ -174,12 +186,14 @@ export function getToneStyles(tone: FindingTone): ToneStyleSet {
         },
         markerStyle: {
           borderColor: "var(--border)",
-          backgroundColor: "color-mix(in srgb, var(--secondary) 55%, transparent)",
+          backgroundColor: "color-mix(in srgb, var(--muted-foreground) 10%, transparent)",
+          mixBlendMode: "multiply",
           color: "var(--foreground)",
         },
         activeMarkerStyle: {
           borderColor: "var(--ring)",
-          backgroundColor: "color-mix(in srgb, var(--secondary) 80%, transparent)",
+          backgroundColor: "color-mix(in srgb, var(--muted-foreground) 16%, transparent)",
+          mixBlendMode: "multiply",
           boxShadow: "0 0 0 3px var(--ring)",
           color: "var(--foreground)",
         },

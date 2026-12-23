@@ -99,5 +99,15 @@ export function DocumentViewer({
           onJumpToFindings={onJumpToFindings}
         />
       );
+
+    default:
+      return (
+        <div
+          role="alert"
+          className="flex min-h-72 items-center justify-center rounded-xl border border-border bg-background p-6 text-center text-sm text-muted-foreground"
+        >
+          Bu belge biçimi için güvenli önizleme gösterilemiyor.
+        </div>
+      );
   }
 }

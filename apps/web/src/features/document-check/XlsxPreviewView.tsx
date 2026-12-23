@@ -28,8 +28,9 @@ function buildGridDimensions(sheet: XlsxPreviewSheet, sheetGroups: readonly Find
   let maxColIndex = 0;
 
   for (const row of sheet.rows) {
-    rowSet.add(row.rowIndex);
+    if (row.rowIndex >= 1) rowSet.add(row.rowIndex);
     for (const cell of row.cells) {
+      if (cell.row >= 1) rowSet.add(cell.row);
       const colIdx = columnLettersToIndex(cell.column);
       if (colIdx > maxColIndex) maxColIndex = colIdx;
     }

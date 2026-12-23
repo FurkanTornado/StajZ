@@ -332,8 +332,20 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
   const fileInput = useRef<HTMLInputElement>(null);
   const key = useOperationKey();
   useEffect(() => {
-    const first = documentLoad.data?.documentTypes[0]?.applicationDocumentType;
-    if (first && !documentLoad.data?.documentTypes.some(type => type.applicationDocumentType === selectedType)) setSelectedType(first);
+    const data = documentLoad.data;
+    if (!data) return;
+    if (typeof window !== "undefined" && selectedType === "") {
+      const requestedDocId = new URLSearchParams(window.location.search).get("belge");
+      if (requestedDocId) {
+        const matched = data.items.find(item => item.documentId === requestedDocId);
+        if (matched && data.documentTypes.some(type => type.applicationDocumentType === matched.applicationDocumentType)) {
+          setSelectedType(matched.applicationDocumentType);
+          return;
+        }
+      }
+    }
+    const first = data.documentTypes[0]?.applicationDocumentType;
+    if (first && !data.documentTypes.some(type => type.applicationDocumentType === selectedType)) setSelectedType(first);
   }, [documentLoad.data, selectedType]);
   const hasActiveAnalysis = documentLoad.data?.items.some(document => document.versions.some(version => version.analysisStatus === "queued" || version.analysisStatus === "running")) ?? false;
   useEffect(() => {
@@ -402,7 +414,10 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
         </form>}
         {documentLoad.data.items.length === 0 ? <p className="rounded-lg bg-secondary p-4 text-sm">Henüz belge yüklenmedi.</p> : <div className="space-y-3">
           {documentLoad.data.items.map(document => <article key={document.documentId} className="rounded-xl border border-border p-4">
-            <h3 className="font-semibold">{document.applicationDocumentType}</h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="font-semibold">{document.applicationDocumentType}</h3>
+              <Link to={"/basvurular/" + encodeURIComponent(id) + "/belgeler/" + encodeURIComponent(document.documentId)} navigate={navigate}>Belgeyi incele</Link>
+            </div>
             {document.versions.length === 0 ? <p className="mt-2 text-sm text-muted-foreground">Sürüm yok.</p> : <ol className="mt-3 space-y-3">
               {document.versions.map(version => <li key={version.versionId} className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0"><p className="break-words font-medium">Sürüm {version.versionNumber}{version.isCurrent ? " · Güncel" : ""}</p><p className="text-sm text-muted-foreground">{version.fileNameSafe} · {new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(version.createdAt))}</p>

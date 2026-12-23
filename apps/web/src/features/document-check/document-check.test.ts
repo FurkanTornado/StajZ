@@ -1,20 +1,31 @@
 import { readdir, readFile } from "node:fs/promises";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { readDocx } from "../../../../../packages/adapters/documents/src/docx-reader.js";
+import { readXlsx } from "../../../../../packages/adapters/documents/src/xlsx-reader.js";
 import type { SessionUser } from "@stajz/contracts";
+import {
+  buildSyntheticDocx,
+  buildSyntheticXlsx,
+} from "../../../../../packages/adapters/documents/src/test-helpers.js";
 import { findRoute } from "../../routing.js";
 import {
   createHttpDocumentCheckClient,
   DocumentCheckApiError,
   IdempotencyKeyManager,
 } from "./client.js";
+import { DocxPreviewView } from "./DocxPreviewView.js";
 import {
   formatLocationLabel,
   getCoLocatedFindings,
   getFindingPresentation,
   getLocationKey,
   groupFindingsByLocation,
+  statusFilterLabel,
   summarizeFindings,
 } from "./findings-model.js";
+import { FindingsPanel } from "./FindingsPanel.js";
 import {
   columnLettersToIndex,
   indexToColumnLetters,
@@ -28,13 +39,23 @@ import {
 import { createMockDocumentCheckClient } from "./mock-client.js";
 import { buildSyntheticEk1Pdf, buildSyntheticScanPng } from "./mock-fixtures.js";
 import { documentCheckRoutes } from "./routes.js";
+import { getToneStyles } from "./styles.js";
 import type {
   AnalysisJobDetailResponse,
   DocumentCheckClient,
   DocumentFindingItem,
   DocumentVersionItem,
 } from "./types.js";
-import { loadVersionSnapshot, startJobPoller, VersionLoadGuard } from "./version-loader.js";
+import {
+  buildVersionMetadataMap,
+  loadVersionSnapshot,
+  normalizeAnalysisStatus,
+  resolveVersionAnalysisStatus,
+  startJobPoller,
+  startVersionStatusPoller,
+  VersionLoadGuard,
+} from "./version-loader.js";
+import { XlsxPreviewView } from "./XlsxPreviewView.js";
 
 function makeFinding(overrides: Partial<DocumentFindingItem>): DocumentFindingItem {
   return {
@@ -57,7 +78,7 @@ function makeVersion(overrides: Partial<DocumentVersionItem>): DocumentVersionIt
     versionId: "ver-1",
     versionNumber: 1,
     isCurrent: true,
-    sha256: "abc",
+    sha256: "a".repeat(64),
     mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     byteSize: 1024,
     scanStatus: "clean",
@@ -212,19 +233,19 @@ describe("document-check findings model (all 5 locations and all 5 statuses)", (
     }),
   ];
 
-  it("distinguishes all 5 statuses in text and only blocks submission when blocksSubmission is true", () => {
+  it("distinguishes pass, issue, uncertain, and technical_error in text and only blocks submission when blocksSubmission is true", () => {
     expect(getFindingPresentation(allFiveFindings[0]!)).toMatchObject({
       label: "Kesin eksik",
       blocksSubmission: true,
       isTechnicalError: false,
     });
     expect(getFindingPresentation(allFiveFindings[1]!)).toMatchObject({
-      label: "Komisyon bakacak",
+      label: "Belirsiz · Komisyon bakacak",
       blocksSubmission: false,
       isTechnicalError: false,
     });
     expect(getFindingPresentation(allFiveFindings[2]!)).toMatchObject({
-      label: "Uygun",
+      label: "Geçerli",
       blocksSubmission: false,
     });
     expect(getFindingPresentation(allFiveFindings[3]!)).toMatchObject({
@@ -237,16 +258,21 @@ describe("document-check findings model (all 5 locations and all 5 statuses)", (
       isTechnicalError: true,
     });
 
-    // AI kaynaklı issue blocksSubmission: false ise gönderimi durdurmaz.
+    // AI kaynaklı issue blocksSubmission: false ise gönderimi engellemez ve yazıyla belirsizden ayrılır.
     const nonBlockingIssue = makeFinding({
       status: "issue",
       sourceType: "ai",
       blocksSubmission: false,
     });
     expect(getFindingPresentation(nonBlockingIssue)).toMatchObject({
-      label: "Komisyon bakacak",
+      label: "Hatalı · Komisyon bakacak",
       blocksSubmission: false,
     });
+
+    expect(statusFilterLabel("pass")).toBe("Geçerli");
+    expect(statusFilterLabel("issue")).toBe("Hatalı");
+    expect(statusFilterLabel("uncertain")).toBe("Belirsiz");
+    expect(statusFilterLabel("technical_error")).toBe("Teknik hata");
 
     const summary = summarizeFindings(allFiveFindings);
     expect(summary).toEqual({
@@ -260,9 +286,53 @@ describe("document-check findings model (all 5 locations and all 5 statuses)", (
     });
   });
 
+  it("renders 'Gönderimi engeller' only for blocksSubmission: true and labels mock AI findings visibly", () => {
+    const blockingHtml = renderToStaticMarkup(
+      createElement(FindingsPanel, {
+        findings: allFiveFindings,
+        summary: summarizeFindings(allFiveFindings),
+        selectedFindingId: "f1-issue-page",
+        reducedMotion: true,
+        focusFindingSignal: 0,
+        onSelectFinding: () => {},
+        onJumpToMarker: () => {},
+      }),
+    );
+    expect(blockingHtml).toContain("Kesin eksik");
+    expect(blockingHtml).toContain("Belirsiz · Komisyon bakacak");
+    expect(blockingHtml).toContain("Geçerli");
+    expect(blockingHtml).toContain("Teknik hata");
+    expect(blockingHtml).toContain("Gönderimi engeller");
+    expect(blockingHtml).toContain("Mock AI");
+
+    const uncertainHtml = renderToStaticMarkup(
+      createElement(FindingsPanel, {
+        findings: allFiveFindings,
+        summary: summarizeFindings(allFiveFindings),
+        selectedFindingId: "f2-uncertain-same-page",
+        reducedMotion: true,
+        focusFindingSignal: 0,
+        onSelectFinding: () => {},
+        onJumpToMarker: () => {},
+      }),
+    );
+    expect(uncertainHtml).toContain("Gönderimi engellemez");
+    expect(uncertainHtml).toContain("Mock AI sonucu");
+    expect(uncertainHtml).not.toContain(">Gönderimi engeller<");
+  });
+
+  it("uses multiply blend mode and low-opacity fills so overlay markers never wash out document text", () => {
+    for (const tone of ["blocking", "review", "pass", "technical", "neutral"] as const) {
+      const styles = getToneStyles(tone);
+      expect(styles.markerStyle.mixBlendMode).toBe("multiply");
+      expect(styles.activeMarkerStyle.mixBlendMode).toBe("multiply");
+      expect(String(styles.markerStyle.backgroundColor)).not.toContain("62%");
+      expect(String(styles.activeMarkerStyle.backgroundColor)).not.toContain("78%");
+    }
+  });
+
   it("groups co-located findings together and never creates markers for document-wide findings", () => {
     const groups = groupFindingsByLocation(allFiveFindings);
-    // 6 bulgudan 1'i document-wide (dışlanır), 2'si aynı page_region'da (tek grupta) -> 4 grup.
     expect(groups).toHaveLength(4);
     expect(groups.some((g) => g.locationKey === "document")).toBe(false);
 
@@ -293,6 +363,156 @@ describe("document-check findings model (all 5 locations and all 5 statuses)", (
   });
 });
 
+describe("real API preview format verification for XLSX and DOCX markers", () => {
+  it("renders markers accurately on real readXlsx preview output including single cells, ranges, and XSS plain text", async () => {
+    const bytes = buildSyntheticXlsx({
+      sheets: [
+        {
+          name: "Takvim",
+          cells: [
+            { ref: "A1", type: "inlineStr", value: "Tarih" },
+            { ref: "B1", type: "inlineStr", value: "Gün" },
+            { ref: "C1", type: "inlineStr", value: "Saat" },
+            { ref: "A2", type: "inlineStr", value: "15 Temmuz" },
+            { ref: "B2", type: "inlineStr", value: "<script>alert(1)</script>" },
+            { ref: "C2", value: "8" },
+            { ref: "B3", type: "inlineStr", value: "Cumartesi" },
+            { ref: "C3", formula: "SUM(C2:C2)", value: "8" },
+          ],
+        },
+        {
+          name: "Özet",
+          cells: [{ ref: "A1", type: "inlineStr", value: "Toplam" }],
+        },
+      ],
+    });
+    const read = readXlsx(bytes, { id: "doc-xlsx", type: "xlsx", version: 1 });
+    expect(read.preview.kind).toBe("xlsx");
+
+    // Gerçek API yanıtı doğrulamasından geçtiğini kontrol et.
+    const apiPayload = {
+      versionId: "00000000-0000-4000-8000-000000000101",
+      applicationDocumentType: "DESTEKLEYICI",
+      contentKind: read.preview.kind,
+      safeContent: read.preview,
+    };
+    const httpClient = createHttpDocumentCheckClient(async () =>
+      new Response(JSON.stringify(apiPayload), { status: 200, headers: { "content-type": "application/json" } }),
+    );
+    const validated = await httpClient.getPreviewContent(apiPayload.versionId);
+    expect(validated.safeContent.kind).toBe("xlsx");
+
+    const xlsxFindings: DocumentFindingItem[] = [
+      makeFinding({
+        findingId: "f-xlsx-single",
+        ruleId: "TKV-01",
+        status: "issue",
+        blocksSubmission: true,
+        summary: "Resmî tatilde çalışma saati girilmiş.",
+        location: { kind: "xlsx_cell", sheetName: "Takvim", range: "C2" },
+      }),
+      makeFinding({
+        findingId: "f-xlsx-range",
+        ruleId: "TKV-02",
+        status: "uncertain",
+        sourceType: "ai",
+        blocksSubmission: false,
+        summary: "Hafta sonu satırı komisyon kontrolü gerektiriyor.",
+        location: { kind: "xlsx_cell", sheetName: "Takvim", range: "B3:C3" },
+      }),
+    ];
+    const groups = groupFindingsByLocation(xlsxFindings);
+    expect(groups).toHaveLength(2);
+
+    if (validated.safeContent.kind === "xlsx") {
+      const html = renderToStaticMarkup(
+        createElement(XlsxPreviewView, {
+          preview: validated.safeContent,
+          locationGroups: groups,
+          selectedLocationKey: getLocationKey(xlsxFindings[0]!.location),
+          selectedFindingId: "f-xlsx-single",
+          reducedMotion: true,
+          focusMarkerSignal: 0,
+          onActivateGroup: () => {},
+          onJumpToFindings: () => {},
+        }),
+      );
+      expect(html).toContain('data-xlsx-cell="C2" data-xlsx-highlighted="true"');
+      expect(html).toContain('data-xlsx-cell="B3" data-xlsx-highlighted="true"');
+      expect(html).toContain('data-xlsx-cell="C3" data-xlsx-highlighted="true"');
+      expect(html).toContain('data-marker-selected="true"');
+      expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+      expect(html).not.toContain("<script>");
+    }
+  });
+
+  it("renders markers accurately on real readDocx preview output including paragraphs, textRange, and table cells", async () => {
+    const bytes = buildSyntheticDocx({
+      paragraphs: [
+        "Staj Komisyonu Başkanlığına",
+        "Toplam 19 iş günü staj yapacağım. <script>alert('xss')</script>",
+      ],
+      tables: [{ rows: [["Firma", "Tarih"], ["Mavi Kıyı", ""]] }],
+    });
+    const read = readDocx(bytes, { id: "doc-docx", type: "docx", version: 1 });
+    expect(read.preview.kind).toBe("docx");
+
+    const apiPayload = {
+      versionId: "00000000-0000-4000-8000-000000000102",
+      applicationDocumentType: "DESTEKLEYICI",
+      contentKind: read.preview.kind,
+      safeContent: read.preview,
+    };
+    const httpClient = createHttpDocumentCheckClient(async () =>
+      new Response(JSON.stringify(apiPayload), { status: 200, headers: { "content-type": "application/json" } }),
+    );
+    const validated = await httpClient.getPreviewContent(apiPayload.versionId);
+    expect(validated.safeContent.kind).toBe("docx");
+
+    const docxFindings: DocumentFindingItem[] = [
+      makeFinding({
+        findingId: "f-docx-p",
+        ruleId: "DLK-01",
+        status: "issue",
+        blocksSubmission: true,
+        summary: "Staj süresi 20 iş gününden kısa.",
+        location: { kind: "docx_paragraph", paragraphIndex: 1, textRange: { start: 7, end: 17 } },
+      }),
+      makeFinding({
+        findingId: "f-docx-cell",
+        ruleId: "DLK-02",
+        status: "issue",
+        blocksSubmission: true,
+        summary: "Tarih hücresi boş.",
+        location: { kind: "docx_table_cell", tableIndex: 0, rowIndex: 1, cellIndex: 1 },
+      }),
+    ];
+    const groups = groupFindingsByLocation(docxFindings);
+    expect(groups).toHaveLength(2);
+
+    if (validated.safeContent.kind === "docx") {
+      const html = renderToStaticMarkup(
+        createElement(DocxPreviewView, {
+          preview: validated.safeContent,
+          locationGroups: groups,
+          selectedLocationKey: getLocationKey(docxFindings[0]!.location),
+          selectedFindingId: "f-docx-p",
+          reducedMotion: true,
+          focusMarkerSignal: 0,
+          onActivateGroup: () => {},
+          onJumpToFindings: () => {},
+        }),
+      );
+      expect(html).toContain('data-marker-key="docx_paragraph:1"');
+      expect(html).toContain('data-marker-key="docx_table_cell:0:1:1"');
+      expect(html).toContain("<mark");
+      expect(html).toContain("19 iş günü");
+      expect(html).toContain("Boş bırakılmış");
+      expect(html).not.toContain("<script>");
+    }
+  });
+});
+
 describe("version switching race protection and polling lifecycle", () => {
   afterEach(() => {
     vi.useRealTimers();
@@ -306,6 +526,7 @@ describe("version switching race protection and polling lifecycle", () => {
 
     const client: DocumentCheckClient = {
       isMockClient: true,
+      getApplicationDocuments: async () => ({ items: [], documentTypes: [] }),
       getDocumentVersions: async () => ({
         documentId: "d1",
         applicationDocumentType: "Dilekçe",
@@ -346,7 +567,6 @@ describe("version switching race protection and polling lifecycle", () => {
     let committedVersionId: string | null = null;
     let committedFindingIds: string[] = [];
 
-    // 1) Önce yavaş v1 başlatılır.
     const req1 = guard.begin("ver-1");
     const task1 = loadVersionSnapshot(client, makeVersion({ versionId: "ver-1", isCurrent: false }), req1.signal).then(
       (snap) => {
@@ -357,7 +577,6 @@ describe("version switching race protection and polling lifecycle", () => {
       },
     );
 
-    // 2) Hemen v2'ye geçilir; v1'in AbortSignal'i iptal edilir.
     const req2 = guard.begin("ver-2");
     expect(req1.signal.aborted).toBe(true);
     expect(req2.signal.aborted).toBe(false);
@@ -370,7 +589,6 @@ describe("version switching race protection and polling lifecycle", () => {
     expect(committedVersionId).toBe("ver-2");
     expect(committedFindingIds).toEqual(["finding-ver-2"]);
 
-    // 3) Geç gelen v1 yanıtı çözülür ama v2'nin üstüne YAZAMAZ.
     resolveSlowV1({
       versionId: "ver-1",
       applicationDocumentType: "Dilekçe",
@@ -405,7 +623,7 @@ describe("version switching race protection and polling lifecycle", () => {
           status,
           ruleSetVersionId: "rsv-1",
           policyVersionId: "pol-1",
-          analysisProfileVersion: "apv-1",
+          analysisProfileVersion: 1,
           triggerKind: "auto_upload",
           requiresHumanReview: false,
           aiExecution: {
@@ -428,14 +646,12 @@ describe("version switching race protection and polling lifecycle", () => {
     await vi.advanceTimersByTimeAsync(1000);
     await vi.advanceTimersByTimeAsync(1000);
     await vi.advanceTimersByTimeAsync(1000);
-    // Terminal sonrası ek süre geçse bile tekrar sormaz.
     await vi.advanceTimersByTimeAsync(5000);
 
     expect(seen).toEqual(["queued", "running", "completed"]);
     expect(pollCalls).toBe(3);
     poller.stop();
 
-    // Sayfa kapanınca (stop()) polling hemen durur.
     let unmountCalls = 0;
     const unmountPoller = startJobPoller({
       jobId: "job-2",
@@ -451,14 +667,117 @@ describe("version switching race protection and polling lifecycle", () => {
     await vi.advanceTimersByTimeAsync(5000);
     expect(unmountCalls).toBe(0);
   });
+
+  it("polls version list when activeJobId is absent and stops on completion or version change/unmount", async () => {
+    vi.useFakeTimers();
+    const statuses = ["queued", "running", "completed"] as const;
+    let pollCalls = 0;
+    const seen: (string | undefined)[] = [];
+
+    const poller = startVersionStatusPoller({
+      versionId: "ver-1",
+      intervalMs: 1000,
+      poll: async () => {
+        const status = statuses[Math.min(pollCalls, statuses.length - 1)]!;
+        pollCalls += 1;
+        return {
+          versions: {
+            documentId: "doc-1",
+            applicationDocumentType: "EK-1",
+            currentVersionId: "ver-1",
+            items: [makeVersion({ versionId: "ver-1", analysisStatus: status })],
+          },
+          status,
+        };
+      },
+      onUpdate: (snap) => seen.push(snap.status),
+      onError: () => {
+        throw new Error("unexpected error");
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(seen).toEqual(["queued", "running", "completed"]);
+    expect(pollCalls).toBe(3);
+    poller.stop();
+
+    // Sürüm değişince / sayfa kapanınca istek durur ve sinyal iptal edilir.
+    let abortedSeen = false;
+    let callsAfterStop = 0;
+    const abortablePoller = startVersionStatusPoller({
+      versionId: "ver-2",
+      intervalMs: 500,
+      poll: async (signal) => {
+        callsAfterStop += 1;
+        signal.addEventListener("abort", () => {
+          abortedSeen = true;
+        });
+        return new Promise(() => {
+          // Bilerek askıda bırakılır; stop() çağrısı signal'ı iptal etmelidir.
+        });
+      },
+      onUpdate: () => {},
+      onError: () => {},
+    });
+
+    await vi.advanceTimersByTimeAsync(500);
+    expect(callsAfterStop).toBe(1);
+    abortablePoller.stop();
+    expect(abortedSeen).toBe(true);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(callsAfterStop).toBe(1);
+  });
+
+  it("merges application document metadata with version list status accurately", () => {
+    const metaMap = buildVersionMetadataMap({
+      documentId: "doc-1",
+      applicationDocumentType: "EK-1",
+      currentVersionId: "ver-1",
+      versions: [
+        {
+          versionId: "ver-1",
+          versionNumber: 1,
+          fileNameSafe: "ek1.pdf",
+          mimeType: "application/pdf",
+          byteSize: 500,
+          scanStatus: "clean",
+          isCurrent: true,
+          activeJobId: "job-123",
+          analysisStatus: "queued",
+          createdAt: "2027-06-01T10:00:00Z",
+        },
+      ],
+    });
+    const meta = metaMap.get("ver-1");
+    expect(meta).toEqual({
+      fileNameSafe: "ek1.pdf",
+      activeJobId: "job-123",
+      analysisStatus: "queued",
+    });
+    // versionHistory aktif koşuda analysisStatus döndürmese bile metadata'daki queued durumu korunur.
+    const verWithoutStatus = makeVersion({ versionId: "ver-1" });
+    delete verWithoutStatus.analysisStatus;
+    expect(resolveVersionAnalysisStatus(verWithoutStatus, meta)).toBe("queued");
+    expect(normalizeAnalysisStatus("unknown")).toBeUndefined();
+  });
 });
 
-describe("HTTP contract client, route access, and static security constraints", () => {
-  it("calls exact contract endpoints, sends CSRF/Idempotency headers, and never masks real API errors with mock data", async () => {
+describe("HTTP contract client, error differentiation, and response validation", () => {
+  it("calls exact contract endpoints, supports integer analysisProfileVersion and null jobId, and separates 401/403/404/409/503", async () => {
     const calls: { url: string; init: RequestInit | undefined }[] = [];
     const mockFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
       calls.push({ url, init });
+      if (url.includes("/applications/") && url.endsWith("/documents")) {
+        return new Response(
+          JSON.stringify({ items: [], documentTypes: [] }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
       if (url.includes("/versions")) {
         return new Response(
           JSON.stringify({ documentId: "doc 1", applicationDocumentType: "EK-1", currentVersionId: "v1", items: [] }),
@@ -466,15 +785,41 @@ describe("HTTP contract client, route access, and static security constraints", 
         );
       }
       if (url.includes("/analysis-jobs") && init?.method === "POST") {
+        if (url.includes("v-conflict")) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "APPLICATION_NOT_EDITABLE",
+                message: "Bu başvuru durumunda öğrenci analizi başlatamaz.",
+                requestId: "req-409",
+                retryable: false,
+              },
+            }),
+            { status: 409, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (url.includes("v-unavail")) {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "ANALYSIS_QUEUE_UNAVAILABLE",
+                message: "Belge analizi kuyruğu kullanılamıyor.",
+                requestId: "req-503",
+                retryable: true,
+              },
+            }),
+            { status: 503, headers: { "content-type": "application/json" } },
+          );
+        }
         return new Response(
           JSON.stringify({
-            jobId: "j1",
+            jobId: null,
             analysisRunId: "r1",
             runNumber: 2,
             documentVersionId: "v1",
             status: "queued",
             ruleSetVersionId: "rsv-1",
-            analysisProfileVersion: "apv-1",
+            analysisProfileVersion: 1,
             triggerKind: "manual_retry",
             reused: false,
             aiExecution: { mode: "disabled", isMock: false, providerId: null, modelId: null, modelVersion: null, taskProfileId: "t", taskProfileVersion: "1" },
@@ -482,14 +827,20 @@ describe("HTTP contract client, route access, and static security constraints", 
           { status: 202, headers: { "content-type": "application/json" } },
         );
       }
+      if (url.includes("v-forbidden")) {
+        return new Response(JSON.stringify({ error: { code: "FORBIDDEN", message: "Yetki yok", requestId: "req403", retryable: false } }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        });
+      }
       if (url.includes("/preview-content")) {
-        return new Response(JSON.stringify({ error: { code: "NOT_FOUND", message: "Bulunamadı", requestId: "req1", retryable: false } }), {
+        return new Response(JSON.stringify({ error: { code: "NOT_FOUND", message: "Bulunamadı", requestId: "req404", retryable: false } }), {
           status: 404,
           headers: { "content-type": "application/json" },
         });
       }
       if (url.includes("/findings")) {
-        return new Response(JSON.stringify({ error: { code: "UNAUTHENTICATED", message: "Oturum yok", requestId: "req2", retryable: false } }), {
+        return new Response(JSON.stringify({ error: { code: "UNAUTHENTICATED", message: "Oturum yok", requestId: "req401", retryable: false } }), {
           status: 401,
           headers: { "content-type": "application/json" },
         });
@@ -500,26 +851,45 @@ describe("HTTP contract client, route access, and static security constraints", 
     const client = createHttpDocumentCheckClient(mockFetch);
     expect(client.isMockClient).toBe(false);
 
-    await client.getDocumentVersions("doc 1");
-    expect(calls[0]?.url).toBe("/api/v1/documents/doc%201/versions");
+    await client.getApplicationDocuments("app 1");
+    expect(calls[0]?.url).toBe("/api/v1/applications/app%201/documents");
 
-    await client.createAnalysisJob(
+    await client.getDocumentVersions("doc 1");
+    expect(calls[1]?.url).toBe("/api/v1/documents/doc%201/versions");
+
+    const started = await client.createAnalysisJob(
       "v1",
       { forceRerun: true, reason: "retry_after_error" },
       { csrfToken: "csrf-abc", idempotencyKey: "idem-1" },
     );
-    expect(calls[1]?.url).toBe("/api/v1/document-versions/v1/analysis-jobs");
-    const headers = calls[1]?.init?.headers as Record<string, string>;
+    expect(started.jobId).toBeNull();
+    expect(started.analysisProfileVersion).toBe(1);
+    const headers = calls[2]?.init?.headers as Record<string, string>;
     expect(headers["x-csrf-token"]).toBe("csrf-abc");
     expect(headers["idempotency-key"]).toBe("idem-1");
 
+    await expect(
+      client.createAnalysisJob("v-conflict", { forceRerun: true, reason: "retry_after_error" }, { csrfToken: "c", idempotencyKey: "k1" }),
+    ).rejects.toMatchObject({ kind: "conflict", status: 409, code: "APPLICATION_NOT_EDITABLE", retryable: false });
+
+    await expect(
+      client.createAnalysisJob("v-unavail", { forceRerun: true, reason: "retry_after_error" }, { csrfToken: "c", idempotencyKey: "k2" }),
+    ).rejects.toMatchObject({ kind: "service_unavailable", status: 503, retryable: true });
+
+    await expect(client.getPreviewContent("v-forbidden")).rejects.toMatchObject({
+      kind: "forbidden",
+      status: 403,
+      retryable: false,
+    });
     await expect(client.getPreviewContent("v1")).rejects.toMatchObject({
       kind: "not_found",
       status: 404,
+      retryable: false,
     });
     await expect(client.getVersionFindings("v1")).rejects.toMatchObject({
       kind: "unauthorized",
       status: 401,
+      retryable: false,
     });
     await expect(client.getAnalysisJob("j1")).rejects.toBeInstanceOf(DocumentCheckApiError);
     await expect(client.getAnalysisJob("j1")).rejects.toMatchObject({
@@ -534,7 +904,57 @@ describe("HTTP contract client, route access, and static security constraints", 
     expect(idem.getOrCreate("retry:v1", "same", () => "k-3")).toBe("k-3");
   });
 
-  it("registers student route /basvurular/:applicationId/belgeler/:documentId with proper access control", () => {
+  it("rejects malformed or incomplete 200 responses as retryable invalid_response instead of crashing the UI", async () => {
+    const brokenJsonClient = createHttpDocumentCheckClient(async () =>
+      new Response("<html>unexpected gateway page</html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      }),
+    );
+    await expect(brokenJsonClient.getDocumentVersions("doc-1")).rejects.toMatchObject({
+      kind: "invalid_response",
+      retryable: true,
+    });
+
+    const incompleteClient = createHttpDocumentCheckClient(async (input) => {
+      const url = String(input);
+      if (url.includes("/versions")) {
+        return new Response(JSON.stringify({ documentId: "doc-1" }), { status: 200 });
+      }
+      if (url.includes("/preview-content")) {
+        return new Response(
+          JSON.stringify({ versionId: "v1", applicationDocumentType: "EK-1", contentKind: "docx", safeContent: { kind: "docx" } }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/findings")) {
+        return new Response(
+          JSON.stringify({ documentVersionId: "v1", isCurrentVersion: true, ruleSetVersionId: "r1", items: [{ findingId: "f1" }] }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    await expect(incompleteClient.getDocumentVersions("doc-1")).rejects.toMatchObject({
+      kind: "invalid_response",
+      retryable: true,
+    });
+    await expect(incompleteClient.getPreviewContent("v1")).rejects.toMatchObject({
+      kind: "invalid_response",
+      retryable: true,
+    });
+    await expect(incompleteClient.getVersionFindings("v1")).rejects.toMatchObject({
+      kind: "invalid_response",
+      retryable: true,
+    });
+    await expect(incompleteClient.getApplicationDocuments("app-1")).rejects.toMatchObject({
+      kind: "invalid_response",
+      retryable: true,
+    });
+  });
+
+  it("registers student route /basvurular/:applicationId/belgeler/:documentId and links from application detail", async () => {
     const student: SessionUser = {
       id: "u-st",
       displayName: "Deniz Aksoy",
@@ -549,6 +969,10 @@ describe("HTTP contract client, route access, and static security constraints", 
     expect(matched?.params).toEqual({ applicationId: "app-1", documentId: "doc-1" });
     expect(findRoute(documentCheckRoutes, "/basvurular/app-1/belgeler/doc-1", null)).toBeNull();
     expect(findRoute(documentCheckRoutes, "/basvurular/app-1/belgeler/doc-1", admin)).toBeNull();
+
+    const internshipsSource = await readFile(new URL("../internships/routes.tsx", import.meta.url), "utf8");
+    expect(internshipsSource).toContain("/basvurular/");
+    expect(internshipsSource).toContain("/belgeler/");
   });
 
   it("generates valid synthetic PDF (with rotated page 2) and PNG fixtures and includes untrusted XSS text samples", async () => {
@@ -583,8 +1007,7 @@ describe("HTTP contract client, route access, and static security constraints", 
       expect(source).not.toContain("innerHTML");
       expect(source).not.toMatch(/#[0-9a-fA-F]{3,6}\b/);
       expect(source).not.toMatch(/M01-W03|G09-P02|G08-P02/);
-      expect(source).not.toMatch(/\b(401|403|404|409|415|422|500)\b/);
-      // Hiçbir TSX dosyası mock-client'ı statik import etmez.
+      expect(source).not.toMatch(/\b(401|403|404|409|415|422|500|503)\b/);
       expect(source).not.toMatch(/^\s*import\s+.*from\s+["']\.\/mock-client/m);
       expect(source).not.toMatch(/^\s*import\s+.*from\s+["']\.\/mock-fixtures/m);
     }

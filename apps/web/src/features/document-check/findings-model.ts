@@ -68,7 +68,7 @@ export function getFindingPresentation(
       };
     }
     return {
-      label: "Komisyon bakacak",
+      label: "Hatalı · Komisyon bakacak",
       tone: "review",
       priority: TONE_PRIORITY.review,
       blocksSubmission: false,
@@ -78,7 +78,7 @@ export function getFindingPresentation(
 
   if (finding.status === "uncertain") {
     return {
-      label: "Komisyon bakacak",
+      label: "Belirsiz · Komisyon bakacak",
       tone: "review",
       priority: TONE_PRIORITY.review,
       blocksSubmission: false,
@@ -88,7 +88,7 @@ export function getFindingPresentation(
 
   if (finding.status === "pass") {
     return {
-      label: "Uygun",
+      label: "Geçerli",
       tone: "pass",
       priority: TONE_PRIORITY.pass,
       blocksSubmission: false,
@@ -252,11 +252,11 @@ export function statusFilterLabel(status: ResultStatus | "all"): string {
     case "all":
       return "Tümü";
     case "issue":
-      return "Kesin eksik";
+      return "Hatalı";
     case "uncertain":
-      return "Komisyon bakacak";
+      return "Belirsiz";
     case "pass":
-      return "Uygun";
+      return "Geçerli";
     case "not_applicable":
       return "Uygulanmaz";
     case "technical_error":

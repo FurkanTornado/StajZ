@@ -204,12 +204,27 @@ export function FindingsPanel({
                   className="block min-h-11 w-full cursor-pointer rounded-xl p-4 text-left focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-ring"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span
-                      className="inline-flex items-center rounded-md border px-2 py-0.5 text-[13px] font-semibold"
-                      style={isSelected ? toneStyles.activeBadgeStyle : toneStyles.badgeStyle}
-                    >
-                      {presentation.label}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className="inline-flex items-center rounded-md border px-2 py-0.5 text-[13px] font-semibold"
+                        style={isSelected ? toneStyles.activeBadgeStyle : toneStyles.badgeStyle}
+                      >
+                        {presentation.label}
+                      </span>
+                      {finding.aiExecution?.isMock === true && (
+                        <span
+                          data-finding-mock-badge="true"
+                          className={
+                            "inline-flex items-center rounded-md px-2 py-0.5 text-[13px] font-semibold " +
+                            (isSelected
+                              ? "bg-accent text-accent-foreground"
+                              : "border border-border bg-background text-foreground")
+                          }
+                        >
+                          Mock AI
+                        </span>
+                      )}
+                    </div>
                     <span
                       className={
                         "text-[13px] font-medium " +
@@ -254,7 +269,7 @@ export function FindingsPanel({
                         role="note"
                         className="rounded-lg border border-white/25 bg-white/10 px-3 py-2 text-[13px] text-primary-foreground"
                       >
-                        Bu sonuç sistem veya analiz servisi kaynaklı bir teknik hatadır; belge eksikliği sayılmaz ve gönderimi durdurmaz.
+                        Bu sonuç sistem veya analiz servisi kaynaklı bir teknik hatadır; belge eksikliği sayılmaz ve gönderimi engellemez.
                       </p>
                     )}
 
@@ -263,8 +278,8 @@ export function FindingsPanel({
                       <span aria-hidden="true">·</span>
                       <span>
                         {presentation.blocksSubmission
-                          ? "Gönderimi durdurur"
-                          : "Gönderimi durdurmaz"}
+                          ? "Gönderimi engeller"
+                          : "Gönderimi engellemez"}
                       </span>
                       {finding.aiExecution?.isMock === true && (
                         <>
@@ -299,7 +314,7 @@ export function FindingsPanel({
 
       <div className="mt-1 space-y-1.5 border-t border-border pt-3 text-[13px] leading-5 text-muted-foreground">
         <p>
-          Yalnızca kesin eksikler gönderimi durdurur. Komisyon incelemesi uyarıları ve teknik hatalar gönderimi engellemez.
+          Yalnızca kesin eksikler gönderimi engeller. Komisyon incelemesi uyarıları, belirsiz sonuçlar ve teknik hatalar gönderimi engellemez.
         </p>
         {summary.hasMockAi && (
           <p className="font-semibold text-foreground">

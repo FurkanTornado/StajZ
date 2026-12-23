@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Component, useEffect, useState, type ReactNode } from "react";
 import type { PageContext } from "../../routing.js";
 import { createHttpDocumentCheckClient, resolveDocumentCheckClient } from "./client.js";
 import { DocumentCheckWorkspace } from "./DocumentCheckWorkspace.js";
@@ -7,6 +7,81 @@ import type { DocumentCheckClient } from "./types.js";
 interface ScenarioOption {
   readonly id: string;
   readonly label: string;
+}
+
+interface ErrorBoundaryProps {
+  readonly backHref: string;
+  readonly onNavigate: PageContext["navigate"];
+  readonly resetKey: string;
+  readonly children: ReactNode;
+}
+
+interface ErrorBoundaryState {
+  readonly hasError: boolean;
+  readonly retryTick: number;
+}
+
+class DocumentCheckErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  override state: ErrorBoundaryState = { hasError: false, retryTick: 0 };
+
+  static getDerivedStateFromError(): Partial<ErrorBoundaryState> {
+    return { hasError: true };
+  }
+
+  override componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  override render() {
+    if (this.state.hasError) {
+      return (
+        <section
+          role="alert"
+          data-error-boundary="true"
+          className="space-y-4 rounded-2xl border border-destructive bg-[var(--destructive-background)] p-6 text-destructive"
+        >
+          <h1 className="text-xl font-semibold">Belge ekranı beklenmeyen bir hatayla karşılaştı</h1>
+          <p className="text-sm leading-6 text-foreground">
+            Belge verisi gösterilirken beklenmeyen bir sorun oluştu. Yeniden deneyebilir veya başvuru ayrıntısına dönebilirsiniz.
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={() =>
+                this.setState((prev) => ({ hasError: false, retryTick: prev.retryTick + 1 }))
+              }
+              className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground"
+            >
+              Yeniden dene
+            </button>
+            <a
+              href={this.props.backHref}
+              onClick={(event) => {
+                if (
+                  event.button !== 0 ||
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                this.props.onNavigate(this.props.backHref);
+              }}
+              className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-4 py-2.5 text-sm font-semibold text-foreground"
+            >
+              Başvuru ayrıntısı
+            </a>
+          </div>
+        </section>
+      );
+    }
+
+    return <div key={this.state.retryTick}>{this.props.children}</div>;
+  }
 }
 
 export function DocumentCheckPage({ csrfToken, params, navigate }: PageContext) {
@@ -23,7 +98,7 @@ export function DocumentCheckPage({ csrfToken, params, navigate }: PageContext) 
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     let active = true;
-    void resolveDocumentCheckClient(search).then(async (resolved) => {
+    void resolveDocumentCheckClient(search, documentId).then(async (resolved) => {
       if (!active) return;
       setClient(resolved);
       if (resolved.isMockClient) {
@@ -36,7 +111,7 @@ export function DocumentCheckPage({ csrfToken, params, navigate }: PageContext) 
     return () => {
       active = false;
     };
-  }, [search]);
+  }, [search, documentId]);
 
   function selectDevScenario(scenarioId: string) {
     if (!import.meta.env.DEV || typeof window === "undefined") return;
@@ -88,17 +163,24 @@ export function DocumentCheckPage({ csrfToken, params, navigate }: PageContext) 
           Belge ekranı hazırlanıyor…
         </p>
       ) : (
-        <DocumentCheckWorkspace
-          key={`${documentId}:${search}`}
-          documentId={documentId}
-          client={client}
-          csrfToken={csrfToken}
+        <DocumentCheckErrorBoundary
           backHref={applicationHref}
-          backLabel="Başvuru ayrıntısı"
-          uploadNewVersionHref={uploadHref}
-          actionHintLabel="Ne yapmalısın?"
           onNavigate={navigate}
-        />
+          resetKey={`${applicationId}:${documentId}:${search}`}
+        >
+          <DocumentCheckWorkspace
+            key={`${applicationId}:${documentId}:${search}`}
+            applicationId={applicationId}
+            documentId={documentId}
+            client={client}
+            csrfToken={csrfToken}
+            backHref={applicationHref}
+            backLabel="Başvuru ayrıntısı"
+            uploadNewVersionHref={uploadHref}
+            actionHintLabel="Ne yapmalısın?"
+            onNavigate={navigate}
+          />
+        </DocumentCheckErrorBoundary>
       )}
     </div>
   );

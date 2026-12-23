@@ -133,7 +133,7 @@ export function ImageCanvasView({
       ) : (
         <div className="max-w-full overflow-x-auto pb-1">
           <div
-            className="relative mx-auto border border-border bg-background shadow-sm"
+            className="relative isolate mx-auto border border-border bg-background shadow-sm"
             style={{
               width: zoom <= 1 ? `min(100%, ${stageWidthPx}px)` : `${stageWidthPx}px`,
               aspectRatio: `${baseWidth} / ${baseHeight}`,

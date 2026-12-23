@@ -19,18 +19,23 @@ import type {
   DocumentPreviewContentResponse,
   DocumentVersionFindingsResponse,
   DocumentVersionItem,
+  DocumentVersionMetadata,
   DocumentVersionsResponse,
 } from "./types.js";
 import {
+  buildVersionMetadataMap,
   isActiveAnalysisStatus,
   loadVersionSnapshot,
+  resolveVersionAnalysisStatus,
   startJobPoller,
+  startVersionStatusPoller,
   VersionLoadGuard,
 } from "./version-loader.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 2500;
 
 export interface DocumentCheckWorkspaceProps {
+  readonly applicationId?: string;
   readonly documentId: string;
   readonly client: DocumentCheckClient;
   readonly csrfToken: string | null;
@@ -88,9 +93,32 @@ interface ErrorState {
   readonly kind: DocumentCheckErrorKind;
   readonly message: string;
   readonly retryable: boolean;
+  readonly code?: string;
+}
+
+function headingForErrorKind(kind: DocumentCheckErrorKind): string {
+  switch (kind) {
+    case "unauthorized":
+      return "Oturumunuz sona erdi";
+    case "forbidden":
+      return "Erişim yetkiniz yok";
+    case "not_found":
+      return "Belge bulunamadı";
+    case "conflict":
+      return "İşlem şu an yapılamıyor";
+    case "service_unavailable":
+      return "Hizmet geçici olarak kullanılamıyor";
+    case "invalid_response":
+      return "Beklenmeyen sunucu yanıtı";
+    case "network":
+      return "Bağlantı hatası";
+    case "server":
+      return "İşlem tamamlanamadı";
+  }
 }
 
 export function DocumentCheckWorkspace({
+  applicationId,
   documentId,
   client,
   csrfToken,
@@ -105,11 +133,15 @@ export function DocumentCheckWorkspace({
   const reducedMotion = usePrefersReducedMotion();
 
   const [versionsData, setVersionsData] = useState<DocumentVersionsResponse | null>(null);
+  const [versionMetaById, setVersionMetaById] = useState<ReadonlyMap<string, DocumentVersionMetadata>>(
+    () => new Map(),
+  );
   const [versionsLoading, setVersionsLoading] = useState(true);
   const [versionsError, setVersionsError] = useState<ErrorState | null>(null);
   const [versionsReloadTick, setVersionsReloadTick] = useState(0);
 
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
+  const [versionReloadTick, setVersionReloadTick] = useState(0);
   const [versionLoading, setVersionLoading] = useState(false);
   const [versionError, setVersionError] = useState<ErrorState | null>(null);
   const [previewData, setPreviewData] = useState<DocumentPreviewContentResponse | null>(null);
@@ -117,13 +149,16 @@ export function DocumentCheckWorkspace({
   const [binaryBytes, setBinaryBytes] = useState<Uint8Array | null>(null);
   const [activeJob, setActiveJob] = useState<AnalysisJobDetailResponse | null>(null);
   const [pollingJobId, setPollingJobId] = useState<string | null>(null);
+  const [pollingVersionStatus, setPollingVersionStatus] = useState(false);
   const [retryBusy, setRetryBusy] = useState(false);
-  const [retryError, setRetryError] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState<ErrorState | null>(null);
 
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
   const [focusMarkerSignal, setFocusMarkerSignal] = useState(0);
   const [focusFindingSignal, setFocusFindingSignal] = useState(0);
 
+  const versionsDataRef = useRef<DocumentVersionsResponse | null>(null);
+  const versionMetaByIdRef = useRef<ReadonlyMap<string, DocumentVersionMetadata>>(new Map());
   const versionGuardRef = useRef<VersionLoadGuard | null>(null);
   if (versionGuardRef.current === null) {
     versionGuardRef.current = new VersionLoadGuard();
@@ -151,14 +186,42 @@ export function DocumentCheckWorkspace({
     [onNavigate],
   );
 
-  // Belge sürümlerini yükle.
+  const fetchVersionsAndMetadata = useCallback(
+    async (signal: AbortSignal): Promise<{
+      readonly versions: DocumentVersionsResponse;
+      readonly metadataByVersionId: ReadonlyMap<string, DocumentVersionMetadata>;
+    }> => {
+      let metadataByVersionId: ReadonlyMap<string, DocumentVersionMetadata> = new Map();
+      if (applicationId !== undefined && applicationId.length > 0) {
+        const appDocs = await client.getApplicationDocuments(applicationId, signal);
+        const matchedDoc = appDocs.items.find((item) => item.documentId === documentId) ?? null;
+        if (matchedDoc === null) {
+          throw {
+            kind: "not_found" as const,
+            message: "Bu belge seçili başvuruya ait değil veya bulunamadı.",
+            retryable: false,
+          };
+        }
+        metadataByVersionId = buildVersionMetadataMap(matchedDoc);
+      }
+
+      const versions = await client.getDocumentVersions(documentId, signal);
+      return { versions, metadataByVersionId };
+    },
+    [applicationId, client, documentId],
+  );
+
+  // Başvuru-belge aidiyetini doğrula ve belge sürümlerini yükle.
   useEffect(() => {
     let active = true;
     const controller = new AbortController();
     versionGuardRef.current?.cancel();
+    versionsDataRef.current = null;
+    versionMetaByIdRef.current = new Map();
     setVersionsLoading(true);
     setVersionsError(null);
     setVersionsData(null);
+    setVersionMetaById(new Map());
     setSelectedVersionId(null);
     setSelectedFindingId(null);
     setPreviewData(null);
@@ -166,19 +229,33 @@ export function DocumentCheckWorkspace({
     setBinaryBytes(null);
     setActiveJob(null);
     setPollingJobId(null);
+    setPollingVersionStatus(false);
+    setRetryError(null);
 
-    void client
-      .getDocumentVersions(documentId, controller.signal)
-      .then((data) => {
+    void fetchVersionsAndMetadata(controller.signal)
+      .then(({ versions, metadataByVersionId }) => {
         if (!active || controller.signal.aborted) return;
-        setVersionsData(data);
-        const initialId = pickInitialVersionId(data);
+        versionsDataRef.current = versions;
+        versionMetaByIdRef.current = metadataByVersionId;
+        setVersionsData(versions);
+        setVersionMetaById(metadataByVersionId);
+        const initialId = pickInitialVersionId(versions);
         setSelectedVersionId(initialId);
         setVersionsLoading(false);
       })
       .catch((error: unknown) => {
         if (!active || controller.signal.aborted) return;
-        setVersionsError(classifyDocumentCheckError(error));
+        if (
+          typeof error === "object" &&
+          error !== null &&
+          "kind" in error &&
+          "message" in error &&
+          "retryable" in error
+        ) {
+          setVersionsError(error as ErrorState);
+        } else {
+          setVersionsError(classifyDocumentCheckError(error));
+        }
         setVersionsLoading(false);
       });
 
@@ -187,7 +264,7 @@ export function DocumentCheckWorkspace({
       controller.abort();
       versionGuardRef.current?.cancel();
     };
-  }, [client, documentId, versionsReloadTick]);
+  }, [fetchVersionsAndMetadata, versionsReloadTick]);
 
   const sortedVersions = useMemo(
     () =>
@@ -202,6 +279,11 @@ export function DocumentCheckWorkspace({
     [sortedVersions, selectedVersionId],
   );
 
+  const selectedVersionMeta: DocumentVersionMetadata | undefined = useMemo(
+    () => (selectedVersionId !== null ? versionMetaById.get(selectedVersionId) : undefined),
+    [versionMetaById, selectedVersionId],
+  );
+
   const currentVersion: DocumentVersionItem | null = useMemo(() => {
     if (versionsData === null) return null;
     return (
@@ -212,7 +294,11 @@ export function DocumentCheckWorkspace({
   }, [versionsData, sortedVersions]);
 
   const loadVersion = useCallback(
-    (version: DocumentVersionItem, preservedJob: AnalysisJobDetailResponse | null = null) => {
+    (
+      version: DocumentVersionItem,
+      preservedJob: AnalysisJobDetailResponse | null = null,
+      metadata?: DocumentVersionMetadata,
+    ) => {
       const guard = versionGuardRef.current!;
       const { token, signal } = guard.begin(version.versionId);
 
@@ -223,23 +309,33 @@ export function DocumentCheckWorkspace({
       setBinaryBytes(null);
       setActiveJob(preservedJob);
       setPollingJobId(null);
+      setPollingVersionStatus(false);
       setVersionError(null);
       setRetryError(null);
       setVersionLoading(true);
       onVersionChange?.(version.versionId);
 
-      void loadVersionSnapshot(client, version, signal)
+      void loadVersionSnapshot(client, version, signal, metadata)
         .then((snapshot) => {
           if (!guard.isCurrent(token, version.versionId)) return;
           setPreviewData(snapshot.preview);
           setFindingsData(snapshot.findings);
           setBinaryBytes(snapshot.binaryBytes);
-          setActiveJob(snapshot.job ?? preservedJob);
+          const resolvedJob = snapshot.job ?? preservedJob;
+          setActiveJob(resolvedJob);
           setVersionLoading(false);
 
-          const effectiveStatus = snapshot.job?.status ?? preservedJob?.status ?? version.analysisStatus;
-          if (isActiveAnalysisStatus(effectiveStatus) && version.activeJobId !== undefined) {
-            setPollingJobId(version.activeJobId);
+          const effectiveStatus =
+            resolvedJob?.status ?? resolveVersionAnalysisStatus(version, metadata);
+          if (isActiveAnalysisStatus(effectiveStatus)) {
+            const jobId = resolvedJob?.jobId ?? metadata?.activeJobId ?? null;
+            if (jobId !== null && jobId.length > 0) {
+              setPollingJobId(jobId);
+              setPollingVersionStatus(false);
+            } else {
+              setPollingJobId(null);
+              setPollingVersionStatus(true);
+            }
           }
 
           if (snapshot.findings !== null && snapshot.findings.items.length > 0) {
@@ -256,29 +352,61 @@ export function DocumentCheckWorkspace({
     [client, onVersionChange],
   );
 
+  // Seçili sürüm değiştiğinde veya elle yenilendiğinde sürüm verisini yükle.
   useEffect(() => {
-    if (selectedVersion === null) return;
-    loadVersion(selectedVersion);
-  }, [selectedVersion, loadVersion]);
+    if (selectedVersionId === null) return;
+    const versions = versionsDataRef.current;
+    const version = versions?.items.find((item) => item.versionId === selectedVersionId);
+    if (version === undefined) return;
+    loadVersion(version, null, versionMetaByIdRef.current.get(version.versionId));
+  }, [selectedVersionId, versionReloadTick, loadVersion]);
 
-  // Analiz sırada veya sürüyorken ölçülü aralıkla durum sor; sayfa kapanınca veya sürüm değişince dur.
+  // activeJobId varsa iş durumunu ölçülü aralıkla sor; bitince sürüm listesi ve bulguları yenile.
   useEffect(() => {
-    if (pollingJobId === null || selectedVersion === null) return;
-    const versionForPoll = selectedVersion;
+    if (pollingJobId === null || selectedVersionId === null) return;
+    const versionIdForPoll = selectedVersionId;
 
     const poller = startJobPoller({
       jobId: pollingJobId,
       intervalMs: pollIntervalMs,
       poll: (id, signal) => client.getAnalysisJob(id, signal),
       onUpdate: (job) => {
-        if (job.documentVersionId !== versionForPoll.versionId) return;
+        if (job.documentVersionId !== versionIdForPoll) return;
         setActiveJob(job);
         if (!isActiveAnalysisStatus(job.status)) {
           setPollingJobId(null);
-          if (job.status === "completed") {
-            // Analiz bittiğinde bu sürümün güncel önizleme ve bulgularını yükle; tamamlanan iş durumunu koru.
-            const { activeJobId: _cleared, ...completedVersion } = versionForPoll;
-            loadVersion({ ...completedVersion, analysisStatus: "completed" }, job);
+          const currentVersion = versionsDataRef.current?.items.find(
+            (item) => item.versionId === versionIdForPoll,
+          );
+          const currentMeta = versionMetaByIdRef.current.get(versionIdForPoll);
+          const clearedMeta: DocumentVersionMetadata | undefined =
+            currentMeta !== undefined
+              ? {
+                  ...(currentMeta.fileNameSafe !== undefined
+                    ? { fileNameSafe: currentMeta.fileNameSafe }
+                    : {}),
+                  analysisStatus: job.status,
+                }
+              : undefined;
+          if (currentVersion !== undefined) {
+            const updatedVersion = { ...currentVersion, analysisStatus: job.status, aiExecution: job.aiExecution };
+            if (versionsDataRef.current !== null) {
+              const nextVersions: DocumentVersionsResponse = {
+                ...versionsDataRef.current,
+                items: versionsDataRef.current.items.map((item) =>
+                  item.versionId === versionIdForPoll ? updatedVersion : item,
+                ),
+              };
+              versionsDataRef.current = nextVersions;
+              setVersionsData(nextVersions);
+            }
+            if (clearedMeta !== undefined) {
+              const nextMeta = new Map(versionMetaByIdRef.current);
+              nextMeta.set(versionIdForPoll, clearedMeta);
+              versionMetaByIdRef.current = nextMeta;
+              setVersionMetaById(nextMeta);
+            }
+            loadVersion(updatedVersion, job, clearedMeta);
           }
         }
       },
@@ -291,7 +419,67 @@ export function DocumentCheckWorkspace({
     return () => {
       poller.stop();
     };
-  }, [pollingJobId, selectedVersion, pollIntervalMs, client, loadVersion]);
+  }, [pollingJobId, selectedVersionId, pollIntervalMs, client, loadVersion]);
+
+  // activeJobId olmadığında da (veya jobId null döndüğünde) sürüm listesini yenileyerek süren analizi izle.
+  useEffect(() => {
+    if (!pollingVersionStatus || pollingJobId !== null || selectedVersionId === null) return;
+    const versionIdForPoll = selectedVersionId;
+
+    const poller = startVersionStatusPoller({
+      versionId: versionIdForPoll,
+      intervalMs: pollIntervalMs,
+      poll: async (signal) => {
+        const { versions, metadataByVersionId } = await fetchVersionsAndMetadata(signal);
+        const matched = versions.items.find((item) => item.versionId === versionIdForPoll);
+        const meta = metadataByVersionId.get(versionIdForPoll);
+        const status = matched !== undefined ? resolveVersionAnalysisStatus(matched, meta) : undefined;
+        return { versions, status, metadataByVersionId };
+      },
+      onUpdate: ({ versions, status, metadataByVersionId }) => {
+        versionsDataRef.current = versions;
+        setVersionsData(versions);
+        if (metadataByVersionId !== undefined) {
+          versionMetaByIdRef.current = metadataByVersionId;
+          setVersionMetaById(metadataByVersionId);
+        }
+        const freshVersion = versions.items.find((item) => item.versionId === versionIdForPoll);
+        const freshMeta = metadataByVersionId?.get(versionIdForPoll);
+        if (freshVersion === undefined) {
+          setPollingVersionStatus(false);
+          return;
+        }
+        if (!isActiveAnalysisStatus(status)) {
+          setPollingVersionStatus(false);
+          setActiveJob((prev) =>
+            prev !== null && prev.documentVersionId === versionIdForPoll && status !== undefined
+              ? { ...prev, status }
+              : null,
+          );
+          loadVersion(
+            status !== undefined ? { ...freshVersion, analysisStatus: status } : freshVersion,
+            null,
+            freshMeta,
+          );
+        }
+      },
+      onError: (error) => {
+        setPollingVersionStatus(false);
+        setVersionError(classifyDocumentCheckError(error));
+      },
+    });
+
+    return () => {
+      poller.stop();
+    };
+  }, [
+    pollingVersionStatus,
+    pollingJobId,
+    selectedVersionId,
+    pollIntervalMs,
+    fetchVersionsAndMetadata,
+    loadVersion,
+  ]);
 
   const findings = findingsData?.items ?? [];
   const locationGroups = useMemo(() => groupFindingsByLocation(findings), [findings]);
@@ -316,10 +504,19 @@ export function DocumentCheckWorkspace({
     return getLocationKey(selectedFinding.location);
   }, [selectedFinding]);
 
-  const effectiveAnalysisStatus = activeJob?.status ?? selectedVersion?.analysisStatus ?? "completed";
-  const isAnalysisRunning = isActiveAnalysisStatus(effectiveAnalysisStatus) || pollingJobId !== null;
+  const effectiveAnalysisStatus =
+    activeJob?.status ??
+    (selectedVersion !== null
+      ? resolveVersionAnalysisStatus(selectedVersion, selectedVersionMeta)
+      : undefined) ??
+    "completed";
+  const isAnalysisRunning =
+    isActiveAnalysisStatus(effectiveAnalysisStatus) ||
+    pollingJobId !== null ||
+    pollingVersionStatus;
   const isAnalysisFailed =
-    !isAnalysisRunning && (effectiveAnalysisStatus === "failed" || effectiveAnalysisStatus === "cancelled");
+    !isAnalysisRunning &&
+    (effectiveAnalysisStatus === "failed" || effectiveAnalysisStatus === "cancelled");
   const isOldVersion =
     selectedVersion !== null &&
     (!selectedVersion.isCurrent ||
@@ -363,7 +560,7 @@ export function DocumentCheckWorkspace({
         { csrfToken, idempotencyKey },
       );
       idempotencyRef.current!.clear(scope);
-      setActiveJob({
+      const nextJob: AnalysisJobDetailResponse = {
         jobId: created.jobId,
         analysisRunId: created.analysisRunId,
         runNumber: created.runNumber,
@@ -375,16 +572,32 @@ export function DocumentCheckWorkspace({
         policyVersionId: "",
         analysisProfileVersion: created.analysisProfileVersion,
         triggerKind: created.triggerKind,
-        requiresHumanReview: false,
+        requiresHumanReview: created.status === "failed",
         aiExecution: created.aiExecution,
-      });
-      setPollingJobId(created.jobId);
+      };
+      setActiveJob(nextJob);
+      if (isActiveAnalysisStatus(created.status)) {
+        if (created.jobId !== null && created.jobId.length > 0) {
+          setPollingVersionStatus(false);
+          setPollingJobId(created.jobId);
+        } else {
+          setPollingJobId(null);
+          setPollingVersionStatus(true);
+        }
+      } else {
+        setPollingJobId(null);
+        setPollingVersionStatus(false);
+        loadVersion({ ...selectedVersion, analysisStatus: created.status }, nextJob, selectedVersionMeta);
+      }
     } catch (error) {
       const classified = classifyDocumentCheckError(error);
+      if (!classified.retryable) {
+        idempotencyRef.current!.clear(scope);
+      }
       if (classified.kind === "unauthorized") {
         setVersionError(classified);
       } else {
-        setRetryError(classified.message);
+        setRetryError(classified);
       }
     } finally {
       setRetryBusy(false);
@@ -399,7 +612,7 @@ export function DocumentCheckWorkspace({
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = selectedVersion.fileNameSafe ?? `belge-v${selectedVersion.versionNumber}`;
+    link.download = selectedVersionMeta?.fileNameSafe ?? `belge-v${selectedVersion.versionNumber}`;
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
@@ -408,17 +621,10 @@ export function DocumentCheckWorkspace({
     return (
       <section
         role="alert"
+        data-error-kind={err.kind}
         className="space-y-4 rounded-2xl border border-destructive bg-[var(--destructive-background)] p-6 text-destructive"
       >
-        <h1 className="text-xl font-semibold">
-          {err.kind === "unauthorized"
-            ? "Oturumunuz sona erdi"
-            : err.kind === "not_found"
-              ? "Belge bulunamadı"
-              : err.kind === "forbidden"
-                ? "Erişim yetkiniz yok"
-                : "Bağlantı hatası"}
-        </h1>
+        <h1 className="text-xl font-semibold">{headingForErrorKind(err.kind)}</h1>
         <p className="text-sm leading-6 text-foreground">{err.message}</p>
         <div className="flex flex-wrap gap-3">
           {err.kind === "unauthorized" ? (
@@ -497,10 +703,10 @@ export function DocumentCheckWorkspace({
     : isAnalysisFailed
       ? "Bu durum sistem kaynaklı bir teknik hatadır; belge eksikliği sayılmaz. Analizi yeniden deneyebilirsiniz."
       : summary.blockingCount > 0
-        ? "Düzeltilmesi gereken alanlar belgenin üzerinde işaretli. Yalnızca kesin eksikler gönderimi durdurur."
+        ? "Düzeltilmesi gereken alanlar belgenin üzerinde işaretli. Yalnızca kesin eksikler gönderimi engeller."
         : summary.reviewCount > 0 || summary.technicalErrorCount > 0
-          ? "Kesin eksik yok. Komisyon uyarıları ve teknik hatalar gönderimi durdurmaz."
-          : "Bu sürümde gönderimi durduran bir eksik bulunmadı.";
+          ? "Kesin eksik yok. Komisyon incelemesi uyarıları, belirsiz sonuçlar ve teknik hatalar gönderimi engellemez."
+          : "Bu sürümde gönderimi engelleyen bir eksik bulunmadı.";
 
   return (
     <div className="space-y-5">
@@ -520,8 +726,8 @@ export function DocumentCheckWorkspace({
               </>
             )}
             <span className="font-semibold text-white">{versionsData.applicationDocumentType}</span>
-            {selectedVersion.fileNameSafe !== undefined && (
-              <span className="text-primary-foreground/75">· {selectedVersion.fileNameSafe}</span>
+            {selectedVersionMeta?.fileNameSafe !== undefined && (
+              <span className="text-primary-foreground/75">· {selectedVersionMeta.fileNameSafe}</span>
             )}
           </div>
 
@@ -554,6 +760,16 @@ export function DocumentCheckWorkspace({
                 Yeni sürüm yükle
               </a>
             )}
+            <button
+              type="button"
+              disabled={isAnalysisRunning || retryBusy || versionLoading}
+              onClick={() => {
+                void handleRetryAnalysis();
+              }}
+              className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-white/30 bg-transparent px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {retryBusy ? "Analiz başlatılıyor…" : "Yeniden analiz"}
+            </button>
             {client.isMockClient ? (
               <button
                 type="button"
@@ -566,7 +782,7 @@ export function DocumentCheckWorkspace({
             ) : (
               <a
                 href={client.getDownloadUrl(selectedVersion.versionId)}
-                download={selectedVersion.fileNameSafe}
+                download={selectedVersionMeta?.fileNameSafe}
                 className="inline-flex min-h-11 items-center justify-center rounded-lg border border-white/30 bg-transparent px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10"
               >
                 Dosyayı indir
@@ -602,6 +818,11 @@ export function DocumentCheckWorkspace({
               <span className="rounded-md bg-white/15 px-2.5 py-1 text-white">
                 Komisyon bakacak: {summary.reviewCount}
               </span>
+              {summary.passCount > 0 && (
+                <span className="rounded-md bg-white/15 px-2.5 py-1 text-white">
+                  Geçerli: {summary.passCount}
+                </span>
+              )}
               {summary.technicalErrorCount > 0 && (
                 <span className="rounded-md bg-white/15 px-2.5 py-1 text-accent">
                   Teknik hata: {summary.technicalErrorCount}
@@ -611,6 +832,39 @@ export function DocumentCheckWorkspace({
           )}
         </div>
       </header>
+
+      {retryError !== null && (
+        <section
+          role="alert"
+          data-retry-error-kind={retryError.kind}
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive bg-[var(--destructive-background)] px-4 py-3 text-sm text-destructive"
+        >
+          <div className="min-w-0 space-y-0.5">
+            <p className="font-semibold">{headingForErrorKind(retryError.kind)}</p>
+            <p className="text-foreground">{retryError.message}</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {retryError.retryable && (
+              <Button
+                variant="default"
+                disabled={retryBusy}
+                onClick={() => {
+                  void handleRetryAnalysis();
+                }}
+              >
+                Yeniden dene
+              </Button>
+            )}
+            <button
+              type="button"
+              onClick={() => setRetryError(null)}
+              className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-border bg-background px-3.5 py-2 text-sm font-semibold text-foreground hover:bg-secondary"
+            >
+              Kapat
+            </button>
+          </div>
+        </section>
+      )}
 
       {isOldVersion && (
         <section
@@ -639,7 +893,7 @@ export function DocumentCheckWorkspace({
       )}
 
       {versionError !== null ? (
-        renderErrorCard(versionError, () => loadVersion(selectedVersion))
+        renderErrorCard(versionError, () => setVersionReloadTick((n) => n + 1))
       ) : (
         <div className="grid min-w-0 overflow-hidden rounded-2xl border border-border bg-background lg:grid-cols-[minmax(0,1fr)_22rem]">
           <section
@@ -711,7 +965,7 @@ export function DocumentCheckWorkspace({
 
                 {retryError !== null && (
                   <p role="alert" className="rounded-lg border border-destructive bg-[var(--destructive-background)] p-3 text-[13px] text-destructive">
-                    {retryError}
+                    {retryError.message}
                   </p>
                 )}
 
@@ -723,7 +977,7 @@ export function DocumentCheckWorkspace({
                     void handleRetryAnalysis();
                   }}
                 >
-                  {retryBusy ? "Analiz başlatılıyor…" : "Yeniden dene"}
+                  {retryBusy ? "Analiz başlatılıyor…" : "Yeniden analiz et"}
                 </Button>
 
                 {findings.length > 0 && (
