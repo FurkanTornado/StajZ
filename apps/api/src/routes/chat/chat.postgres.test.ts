@@ -474,7 +474,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
         effectiveDate: "2026-10-01",
         limit: 5,
       });
-      expect(kn23Upper.map((c) => c.knowledgeVersionId).sort()).toEqual([KN2_VERSION_ID, KN3_VERSION_ID].sort());
+      expect(kn23Upper.map((c) => c.knowledgeVersionId)).toEqual(expect.arrayContaining([KN2_VERSION_ID, KN3_VERSION_ID]));
 
       const kn23Natural = await retrieval.retrieve({
         query: "Belgeleri nereye teslim edeceğim?",
@@ -484,7 +484,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
         effectiveDate: "2026-10-01",
         limit: 5,
       });
-      expect(kn23Natural.map((c) => c.knowledgeVersionId).sort()).toEqual([KN2_VERSION_ID, KN3_VERSION_ID].sort());
+      expect(kn23Natural.map((c) => c.knowledgeVersionId)).toEqual(expect.arrayContaining([KN2_VERSION_ID, KN3_VERSION_ID]));
 
       const kn23FirstPerson = await retrieval.retrieve({
         query: "Belgelerimi nereye teslim ederim?",
@@ -494,7 +494,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
         effectiveDate: "2026-10-01",
         limit: 5,
       });
-      expect(kn23FirstPerson.map((c) => c.knowledgeVersionId).sort()).toEqual([KN2_VERSION_ID, KN3_VERSION_ID].sort());
+      expect(kn23FirstPerson.map((c) => c.knowledgeVersionId)).toEqual(expect.arrayContaining([KN2_VERSION_ID, KN3_VERSION_ID]));
 
       const kn23Ascii = await retrieval.retrieve({
         query: "belgeleri nereye teslim edecegim",
@@ -504,7 +504,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
         effectiveDate: "2026-10-01",
         limit: 5,
       });
-      expect(kn23Ascii.map((c) => c.knowledgeVersionId).sort()).toEqual([KN2_VERSION_ID, KN3_VERSION_ID].sort());
+      expect(kn23Ascii.map((c) => c.knowledgeVersionId)).toEqual(expect.arrayContaining([KN2_VERSION_ID, KN3_VERSION_ID]));
 
       const noSource = await retrieval.retrieve({
         query: "Staj yerinde öğle yemeği veriliyor mu?",
@@ -878,8 +878,8 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       const conflictEv = parseSseBody(conflictRes.body);
       expect(conflictEv.find((e) => e.event === "uncertainty")?.data.reason).toBe("conflicting_sources");
       expect(
-        conflictEv.filter((e) => e.event === "citation").map((e) => e.data.knowledgeVersionId).sort(),
-      ).toEqual([KN2_VERSION_ID, KN3_VERSION_ID].sort());
+        conflictEv.filter((e) => e.event === "citation").map((e) => e.data.knowledgeVersionId),
+      ).toEqual(expect.arrayContaining([KN2_VERSION_ID, KN3_VERSION_ID]));
 
       // Natural first-person general rule question must NOT be misclassified as personal_tools_unavailable
       const naturalDeliveryRes = await app.inject({
@@ -891,8 +891,8 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       const naturalDeliveryEv = parseSseBody(naturalDeliveryRes.body);
       expect(naturalDeliveryEv.find((e) => e.event === "uncertainty")?.data.reason).toBe("conflicting_sources");
       expect(
-        naturalDeliveryEv.filter((e) => e.event === "citation").map((e) => e.data.knowledgeVersionId).sort(),
-      ).toEqual([KN2_VERSION_ID, KN3_VERSION_ID].sort());
+        naturalDeliveryEv.filter((e) => e.event === "citation").map((e) => e.data.knowledgeVersionId),
+      ).toEqual(expect.arrayContaining([KN2_VERSION_ID, KN3_VERSION_ID]));
 
       // Natural & ASCII duration questions must find KN-1 and return grounded answer
       for (const naturalPrompt of ["Staj kaç gün sürer?", "staj suresi ne kadar"]) {

@@ -150,15 +150,34 @@ suite("başvuru API ve PostgreSQL", () => {
         const audits = await db.pool.query("SELECT action,metadata FROM audit_events WHERE target_id=$1",[draftId]);
         expect(audits.rows).toEqual([{action:"application.submitted",metadata:{}},{action:"application.submitted",metadata:{}}]);
       } finally { await evidenceApp.close(); }
-      const originalBinding = second.json().ruleSetVersionId as string;
+      const isolatedType = "zorunlu_yaz_" + randomUUID().slice(0, 8);
+      const originalBinding = randomUUID();
       const replacement = randomUUID();
-      await db.pool.query("UPDATE rule_set_versions SET status='archived' WHERE id=$1",[originalBinding]);
-      await db.pool.query(`INSERT INTO rule_set_versions(id,policy_version_id,department_id,term_id,internship_type,version,status,accepted_document_types,source_ref)
-        SELECT $2,policy_version_id,department_id,term_id,internship_type,version+1,'active',accepted_document_types,source_ref
-        FROM rule_set_versions WHERE id=$1`,[originalBinding,replacement]);
-      expect((await inject("GET","/applications/"+secondId,headers(a))).json().ruleSetVersionId).toBe(originalBinding);
-      const newer = await inject("POST","/applications",headers(a,randomUUID()),input);
-      expect(newer.json().ruleSetVersionId).toBe(replacement);
+      await db.pool.query(
+        `INSERT INTO rule_set_versions(id,policy_version_id,department_id,term_id,internship_type,version,status,accepted_document_types,source_ref)
+         VALUES($1,'00000000-0000-4000-8000-000000000721','00000000-0000-4000-8000-000000000611','00000000-0000-4000-8000-000000000701',$2,1,'active','{pdf,jpeg,png,docx,xlsx}','Test yalıtımlı profil')`,
+        [originalBinding, isolatedType],
+      );
+      try {
+        const isolatedInput = { ...input, internshipType: isolatedType };
+        const boundApp = await inject("POST", "/applications", headers(a, randomUUID()), isolatedInput);
+        expect(boundApp.statusCode).toBe(201);
+        const boundAppId = boundApp.json().id as string;
+        expect(boundApp.json().ruleSetVersionId).toBe(originalBinding);
+        await db.pool.query("UPDATE rule_set_versions SET status='archived', revision=revision+1 WHERE id=$1", [originalBinding]);
+        await db.pool.query(
+          `INSERT INTO rule_set_versions(id,policy_version_id,department_id,term_id,internship_type,version,status,accepted_document_types,source_ref)
+           SELECT $2,policy_version_id,department_id,term_id,internship_type,version+1,'active',accepted_document_types,source_ref
+           FROM rule_set_versions WHERE id=$1`,
+          [originalBinding, replacement],
+        );
+        expect((await inject("GET", "/applications/" + boundAppId, headers(a))).json().ruleSetVersionId).toBe(originalBinding);
+        const newer = await inject("POST", "/applications", headers(a, randomUUID()), isolatedInput);
+        expect(newer.statusCode).toBe(201);
+        expect(newer.json().ruleSetVersionId).toBe(replacement);
+      } finally {
+        await db.pool.query("UPDATE rule_set_versions SET status='archived', revision=revision+1 WHERE id IN ($1,$2) AND status='active'", [originalBinding, replacement]);
+      }
     } finally { await app.close(); await db.pool.end(); }
   });
 });
