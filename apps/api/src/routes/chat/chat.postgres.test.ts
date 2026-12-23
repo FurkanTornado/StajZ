@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import type { TaskProfile } from "@stajz/ai-core";
-import { toIstanbulDateString } from "@stajz/ai-chat";
+import { detectSourceConflicts, toIstanbulDateString } from "@stajz/ai-chat";
 import { ScenarioIdentityProvider } from "@stajz/identity";
 import {
   createDatabase,
@@ -125,9 +125,39 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
     const uniqueToken = `kapsamtesti${randomUUID().slice(0, 6)}`;
     const otherInstitutionId = randomUUID();
     const otherTermId = randomUUID();
-    const createdDocIds: string[] = [];
-    const createdVersionIds: string[] = [];
-    const createdChunkIds: string[] = [];
+    const publishedVersionIdsToArchive: string[] = [];
+
+    const insertVersion = async (params: {
+      docId: string;
+      version: number;
+      status: "draft" | "published" | "archived";
+      effectiveFrom: string;
+      effectiveTo: string | null;
+      text: string;
+      pageOrSectionRef?: string;
+    }) => {
+      const versionId = randomUUID();
+      const chunkId = randomUUID();
+
+      // Always follow G07 (0004) lifecycle: draft version -> insert chunks -> publish (-> archive).
+      await pool.query(
+        "INSERT INTO knowledge_versions (id, knowledge_document_id, version, status, effective_from, effective_to, source_ref) VALUES ($1, $2, $3, 'draft', $4, $5, 'SYN-TEST')",
+        [versionId, params.docId, params.version, params.effectiveFrom, params.effectiveTo],
+      );
+      await pool.query(
+        "INSERT INTO knowledge_chunks (id, knowledge_version_id, position, page_or_section_ref, content_text) VALUES ($1, $2, 1, $3, $4)",
+        [chunkId, versionId, params.pageOrSectionRef ?? "Madde 1", params.text],
+      );
+      if (params.status === "published" || params.status === "archived") {
+        await pool.query("UPDATE knowledge_versions SET status = 'published' WHERE id = $1", [versionId]);
+      }
+      if (params.status === "archived") {
+        await pool.query("UPDATE knowledge_versions SET status = 'archived' WHERE id = $1", [versionId]);
+      } else if (params.status === "published") {
+        publishedVersionIdsToArchive.push(versionId);
+      }
+      return { versionId, chunkId };
+    };
 
     const insertDoc = async (params: {
       institutionId: string;
@@ -140,24 +170,18 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       text: string;
     }) => {
       const docId = randomUUID();
-      const versionId = randomUUID();
-      const chunkId = randomUUID();
-      createdDocIds.push(docId);
-      createdVersionIds.push(versionId);
-      createdChunkIds.push(chunkId);
-
       await pool.query(
         "INSERT INTO knowledge_documents (id, institution_id, department_id, term_id, doc_type, title) VALUES ($1, $2, $3, $4, 'guideline', $5)",
         [docId, params.institutionId, params.departmentId, params.termId, params.title],
       );
-      await pool.query(
-        "INSERT INTO knowledge_versions (id, knowledge_document_id, version, status, effective_from, effective_to, source_ref) VALUES ($1, $2, 1, $3, $4, $5, 'SYN-TEST')",
-        [versionId, docId, params.status, params.effectiveFrom, params.effectiveTo],
-      );
-      await pool.query(
-        "INSERT INTO knowledge_chunks (id, knowledge_version_id, position, page_or_section_ref, content_text) VALUES ($1, $2, 1, 'Madde 1', $3)",
-        [chunkId, versionId, params.text],
-      );
+      const { versionId, chunkId } = await insertVersion({
+        docId,
+        version: 1,
+        status: params.status,
+        effectiveFrom: params.effectiveFrom,
+        effectiveTo: params.effectiveTo,
+        text: params.text,
+      });
       return { docId, versionId, chunkId };
     };
 
@@ -311,7 +335,87 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       });
       expect(beforeStart.map((c) => c.knowledgeVersionId)).not.toContain(KN1_VERSION_ID);
 
-      // Seeded KN-1..KN-4 Turkish suffix & İ/ı case-folding tests
+      // Multi-version same document: both v1 (30 iş günü, boosted density) and v2 (20 iş günü)
+      // are published and effective today -> ONLY highest effective published version (v2) is returned,
+      // strictly BEFORE ranking and LIMIT=1, preventing false v1-vs-v2 conflicts.
+      const multiVerToken = `surumtesti${randomUUID().slice(0, 6)}`;
+      const multiVerDocId = randomUUID();
+      await pool.query(
+        "INSERT INTO knowledge_documents (id, institution_id, department_id, term_id, doc_type, title) VALUES ($1, $2, $3, $4, 'guideline', 'Çok Sürümlü Yönerge')",
+        [multiVerDocId, INSTITUTION_A, DEPT_A, TERM_ACTIVE],
+      );
+      const multiV1 = await insertVersion({
+        docId: multiVerDocId,
+        version: 1,
+        status: "published",
+        effectiveFrom: "2026-09-01",
+        effectiveTo: null,
+        text: `${multiVerToken} ${multiVerToken} ${multiVerToken} staj 30 iş günü sürer.`,
+      });
+      const multiV2 = await insertVersion({
+        docId: multiVerDocId,
+        version: 2,
+        status: "published",
+        effectiveFrom: "2026-09-15",
+        effectiveTo: null,
+        text: `${multiVerToken} staj 20 iş günü sürer.`,
+      });
+      const multiBothEffective = await retrieval.retrieve({
+        query: `${multiVerToken} staj kaç gün`,
+        institutionId: INSTITUTION_A,
+        departmentId: DEPT_A,
+        termId: TERM_ACTIVE,
+        effectiveDate: "2026-10-01",
+        limit: 5,
+      });
+      expect(multiBothEffective.map((c) => c.knowledgeVersionId)).toContain(multiV2.versionId);
+      expect(multiBothEffective.map((c) => c.knowledgeVersionId)).not.toContain(multiV1.versionId);
+      expect(multiBothEffective[0]?.knowledgeVersionId).toBe(multiV2.versionId);
+      expect(multiBothEffective[0]?.version).toBe(2);
+      expect(detectSourceConflicts(multiBothEffective)).toEqual({ hasConflict: false });
+
+      const multiUniqueOnly = await retrieval.retrieve({
+        query: `${multiVerToken}`,
+        institutionId: INSTITUTION_A,
+        departmentId: DEPT_A,
+        termId: TERM_ACTIVE,
+        effectiveDate: "2026-10-01",
+        limit: 5,
+      });
+      expect(multiUniqueOnly).toHaveLength(1);
+      expect(multiUniqueOnly[0]?.knowledgeVersionId).toBe(multiV2.versionId);
+      expect(multiUniqueOnly[0]?.version).toBe(2);
+
+      const multiLimit1 = await retrieval.retrieve({
+        query: `${multiVerToken} staj`,
+        institutionId: INSTITUTION_A,
+        departmentId: DEPT_A,
+        termId: TERM_ACTIVE,
+        effectiveDate: "2026-10-01",
+        limit: 1,
+      });
+      expect(multiLimit1).toHaveLength(1);
+      expect(multiLimit1[0]?.knowledgeVersionId).toBe(multiV2.versionId);
+
+      // When v2 is future-dated (effective_from = 2026-09-15, queried on 2026-09-10), v1 remains active!
+      const multiV2Future = await retrieval.retrieve({
+        query: `${multiVerToken}`,
+        institutionId: INSTITUTION_A,
+        departmentId: DEPT_A,
+        termId: TERM_ACTIVE,
+        effectiveDate: "2026-09-10",
+        limit: 5,
+      });
+      expect(multiV2Future).toHaveLength(1);
+      expect(multiV2Future[0]?.knowledgeVersionId).toBe(multiV1.versionId);
+      expect(multiV2Future[0]?.version).toBe(1);
+
+      // Archive temporary multi-version fixture before checking exact seeded KN-1..KN-4 results
+      await pool.query("UPDATE knowledge_versions SET status = 'archived' WHERE id = ANY($1::uuid[])", [
+        [multiV1.versionId, multiV2.versionId],
+      ]);
+
+      // Seeded KN-1..KN-4 Turkish suffix, İ/ı case-folding, natural questions & ASCII-folded queries
       const kn1Lower = await retrieval.retrieve({
         query: "Yaz stajı kaç iş günü?",
         institutionId: INSTITUTION_A,
@@ -320,8 +424,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
         effectiveDate: afterIstanbulMidnight,
         limit: 5,
       });
-      expect(kn1Lower.map((c) => c.knowledgeVersionId)).toContain(KN1_VERSION_ID);
-      expect(kn1Lower.map((c) => c.knowledgeVersionId)).not.toContain(KN4_VERSION_ID);
+      expect(kn1Lower.map((c) => c.knowledgeVersionId)).toEqual([KN1_VERSION_ID]);
 
       const kn1Upper = await retrieval.retrieve({
         query: "YAZ STAJI KAÇ İŞ GÜNÜ?",
@@ -331,7 +434,37 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
         effectiveDate: "2026-10-01",
         limit: 5,
       });
-      expect(kn1Upper[0]?.knowledgeVersionId).toBe(KN1_VERSION_ID);
+      expect(kn1Upper.map((c) => c.knowledgeVersionId)).toEqual([KN1_VERSION_ID]);
+
+      const kn1Natural1 = await retrieval.retrieve({
+        query: "Staj kaç gün sürer?",
+        institutionId: INSTITUTION_A,
+        departmentId: DEPT_A,
+        termId: TERM_ACTIVE,
+        effectiveDate: "2026-10-01",
+        limit: 5,
+      });
+      expect(kn1Natural1.map((c) => c.knowledgeVersionId)).toEqual([KN1_VERSION_ID]);
+
+      const kn1NaturalAscii = await retrieval.retrieve({
+        query: "staj suresi ne kadar",
+        institutionId: INSTITUTION_A,
+        departmentId: DEPT_A,
+        termId: TERM_ACTIVE,
+        effectiveDate: "2026-10-01",
+        limit: 5,
+      });
+      expect(kn1NaturalAscii.map((c) => c.knowledgeVersionId)).toEqual([KN1_VERSION_ID]);
+
+      const kn1AsciiVariant = await retrieval.retrieve({
+        query: "yaz staji kac is gunu",
+        institutionId: INSTITUTION_A,
+        departmentId: DEPT_A,
+        termId: TERM_ACTIVE,
+        effectiveDate: "2026-10-01",
+        limit: 5,
+      });
+      expect(kn1AsciiVariant.map((c) => c.knowledgeVersionId)).toEqual([KN1_VERSION_ID]);
 
       const kn23Upper = await retrieval.retrieve({
         query: "BELGELERİ NEREYE VERECEĞİM?",
@@ -343,6 +476,36 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       });
       expect(kn23Upper.map((c) => c.knowledgeVersionId).sort()).toEqual([KN2_VERSION_ID, KN3_VERSION_ID].sort());
 
+      const kn23Natural = await retrieval.retrieve({
+        query: "Belgeleri nereye teslim edeceğim?",
+        institutionId: INSTITUTION_A,
+        departmentId: DEPT_A,
+        termId: TERM_ACTIVE,
+        effectiveDate: "2026-10-01",
+        limit: 5,
+      });
+      expect(kn23Natural.map((c) => c.knowledgeVersionId).sort()).toEqual([KN2_VERSION_ID, KN3_VERSION_ID].sort());
+
+      const kn23FirstPerson = await retrieval.retrieve({
+        query: "Belgelerimi nereye teslim ederim?",
+        institutionId: INSTITUTION_A,
+        departmentId: DEPT_A,
+        termId: TERM_ACTIVE,
+        effectiveDate: "2026-10-01",
+        limit: 5,
+      });
+      expect(kn23FirstPerson.map((c) => c.knowledgeVersionId).sort()).toEqual([KN2_VERSION_ID, KN3_VERSION_ID].sort());
+
+      const kn23Ascii = await retrieval.retrieve({
+        query: "belgeleri nereye teslim edecegim",
+        institutionId: INSTITUTION_A,
+        departmentId: DEPT_A,
+        termId: TERM_ACTIVE,
+        effectiveDate: "2026-10-01",
+        limit: 5,
+      });
+      expect(kn23Ascii.map((c) => c.knowledgeVersionId).sort()).toEqual([KN2_VERSION_ID, KN3_VERSION_ID].sort());
+
       const noSource = await retrieval.retrieve({
         query: "Staj yerinde öğle yemeği veriliyor mu?",
         institutionId: INSTITUTION_A,
@@ -352,18 +515,24 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
         limit: 5,
       });
       expect(noSource).toHaveLength(0);
+
+      const noSourceSalary = await retrieval.retrieve({
+        query: "staj maasi ne kadar",
+        institutionId: INSTITUTION_A,
+        departmentId: DEPT_A,
+        termId: TERM_ACTIVE,
+        effectiveDate: "2026-10-01",
+        limit: 5,
+      });
+      expect(noSourceSalary).toHaveLength(0);
     } finally {
-      if (createdChunkIds.length > 0) {
-        await pool.query("DELETE FROM knowledge_chunks WHERE id = ANY($1::uuid[])", [createdChunkIds]);
+      // Compatible with G07 (0004) immutability triggers: archive published test versions instead of deleting them.
+      if (publishedVersionIdsToArchive.length > 0) {
+        await pool.query(
+          "UPDATE knowledge_versions SET status = 'archived' WHERE id = ANY($1::uuid[]) AND status = 'published'",
+          [publishedVersionIdsToArchive],
+        );
       }
-      if (createdVersionIds.length > 0) {
-        await pool.query("DELETE FROM knowledge_versions WHERE id = ANY($1::uuid[])", [createdVersionIds]);
-      }
-      if (createdDocIds.length > 0) {
-        await pool.query("DELETE FROM knowledge_documents WHERE id = ANY($1::uuid[])", [createdDocIds]);
-      }
-      await pool.query("DELETE FROM academic_terms WHERE id = $1", [otherTermId]);
-      await pool.query("DELETE FROM institutions WHERE id = $1", [otherInstitutionId]);
       await pool.end();
     }
   });
@@ -523,19 +692,20 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       expect(createRes.headers["cache-control"]).toBe("no-store");
       const threadId = createRes.json().threadId as string;
 
-      // Insert temporary published source to test archive immutability
+      // Insert temporary published source via G07 (0004) lifecycle: draft -> chunk -> publish
       await pool.query(
         "INSERT INTO knowledge_documents (id, institution_id, department_id, term_id, doc_type, title) VALUES ($1, $2, $3, $4, 'guideline', 'Arşivlenecek Kural')",
         [tempDocId, INSTITUTION_A, DEPT_A, TERM_ACTIVE],
       );
       await pool.query(
-        "INSERT INTO knowledge_versions (id, knowledge_document_id, version, status, effective_from, source_ref) VALUES ($1, $2, 3, 'published', '2026-09-01', 'TMP-1')",
+        "INSERT INTO knowledge_versions (id, knowledge_document_id, version, status, effective_from, source_ref) VALUES ($1, $2, 3, 'draft', '2026-09-01', 'TMP-1')",
         [tempVersionId, tempDocId],
       );
       await pool.query(
         "INSERT INTO knowledge_chunks (id, knowledge_version_id, position, page_or_section_ref, content_text) VALUES ($1, $2, 1, 'Madde 7', $3)",
         [tempChunkId, tempVersionId, `${archiveToken} staj kuralı geçerlidir.`],
       );
+      await pool.query("UPDATE knowledge_versions SET status = 'published' WHERE id = $1", [tempVersionId]);
 
       // Send message citing the temporary published source
       const msgRes = await app.inject({
@@ -711,6 +881,34 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
         conflictEv.filter((e) => e.event === "citation").map((e) => e.data.knowledgeVersionId).sort(),
       ).toEqual([KN2_VERSION_ID, KN3_VERSION_ID].sort());
 
+      // Natural first-person general rule question must NOT be misclassified as personal_tools_unavailable
+      const naturalDeliveryRes = await app.inject({
+        method: "POST",
+        url: `/api/v1/chat/threads/${threadId}/messages`,
+        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+        payload: { content: "Belgelerimi nereye teslim ederim?" },
+      });
+      const naturalDeliveryEv = parseSseBody(naturalDeliveryRes.body);
+      expect(naturalDeliveryEv.find((e) => e.event === "uncertainty")?.data.reason).toBe("conflicting_sources");
+      expect(
+        naturalDeliveryEv.filter((e) => e.event === "citation").map((e) => e.data.knowledgeVersionId).sort(),
+      ).toEqual([KN2_VERSION_ID, KN3_VERSION_ID].sort());
+
+      // Natural & ASCII duration questions must find KN-1 and return grounded answer
+      for (const naturalPrompt of ["Staj kaç gün sürer?", "staj suresi ne kadar"]) {
+        const durRes = await app.inject({
+          method: "POST",
+          url: `/api/v1/chat/threads/${threadId}/messages`,
+          headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+          payload: { content: naturalPrompt },
+        });
+        const durEv = parseSseBody(durRes.body);
+        expect(durEv.find((e) => e.event === "done")?.data).toMatchObject({ uncertaintyFlag: false });
+        expect(durEv.filter((e) => e.event === "citation").map((e) => e.data.knowledgeVersionId)).toEqual([
+          KN1_VERSION_ID,
+        ]);
+      }
+
       const oosRes = await app.inject({
         method: "POST",
         url: `/api/v1/chat/threads/${threadId}/messages`,
@@ -751,6 +949,11 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       expect(page2.json().items).toHaveLength(2);
       expect(page2.json().items[0].messageId).not.toBe(page1.json().items[0].messageId);
     } finally {
+      await pool
+        .query("UPDATE knowledge_versions SET status = 'archived' WHERE id = $1 AND status = 'published'", [
+          tempVersionId,
+        ])
+        .catch(() => undefined);
       await app.close();
       await pool.end();
     }
@@ -783,9 +986,9 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       ],
     });
 
-    const port = Number(process.env.API_PORT ?? 3103);
+    const requestedPort = process.env.API_PORT !== undefined ? Number(process.env.API_PORT) : 0;
     const app = buildApiApp({
-      config: apiConfig(port),
+      config: apiConfig(requestedPort),
       identityRepository: identityRepo,
       identityProvider: new ScenarioIdentityProvider(identityRepo),
       now: () => new Date("2026-10-01T14:00:00.000Z"),
@@ -798,8 +1001,9 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       ],
     });
 
-    const baseUrl = `http://127.0.0.1:${port}`;
-    await app.listen({ host: "127.0.0.1", port });
+    const address = await app.listen({ host: "127.0.0.1", port: requestedPort });
+    const baseUrl = address;
+    const boundPort = Number(new URL(address).port);
 
     try {
       // Real HTTP login
@@ -947,6 +1151,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
         body: JSON.stringify({ content: "Yaz stajı kaç iş günü?" }),
       });
       const timeoutEvents = parseSseBody(await timeoutRes.text());
+      expect(timeoutEvents.find((e) => e.event === "meta")?.data.aiExecution).toBeNull();
       expect(timeoutEvents.find((e) => e.event === "error")?.data).toMatchObject({
         code: "AI_TIMEOUT",
         retryable: true,
@@ -964,6 +1169,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
         body: JSON.stringify({ content: "Yaz stajı kaç iş günü?" }),
       });
       const errEvents = parseSseBody(await errRes.text());
+      expect(errEvents.find((e) => e.event === "meta")?.data.aiExecution).toBeNull();
       expect(errEvents.find((e) => e.event === "error")?.data).toMatchObject({
         code: "AI_UNAVAILABLE",
       });
@@ -975,10 +1181,10 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       expect(threadsRes.status).toBe(200);
       await app.close();
 
-      // 4b) Real client disconnect mid-delta streaming on same port 3103 -> partial answer NOT saved as completed
+      // 4b) Real client disconnect mid-delta streaming -> partial answer NOT saved as completed
       mock.setBehavior("success", "chat");
       const slowApp = buildApiApp({
-        config: apiConfig(port),
+        config: apiConfig(boundPort),
         identityRepository: identityRepo,
         identityProvider: new ScenarioIdentityProvider(identityRepo),
         now: () => new Date("2026-10-01T14:30:00.000Z"),
@@ -991,10 +1197,10 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
           }),
         ],
       });
-      await slowApp.listen({ host: "127.0.0.1", port });
+      const slowBaseUrl = await slowApp.listen({ host: "127.0.0.1", port: requestedPort });
       try {
         const midAbort = new AbortController();
-        const midRes = await fetch(`${baseUrl}/api/v1/chat/threads/${threadId}/messages`, {
+        const midRes = await fetch(`${slowBaseUrl}/api/v1/chat/threads/${threadId}/messages`, {
           method: "POST",
           headers: {
             accept: "text/event-stream",
@@ -1025,18 +1231,18 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
 
     // 5) Real server without chatPort -> mode: "disabled" works & other routes stay healthy
     const disabledApp = buildApiApp({
-      config: apiConfig(port),
+      config: apiConfig(requestedPort),
       identityRepository: identityRepo,
       identityProvider: new ScenarioIdentityProvider(identityRepo),
       now: () => new Date("2026-10-01T15:00:00.000Z"),
       routeModules: [createChatRoutes(database)],
     });
-    await disabledApp.listen({ host: "127.0.0.1", port });
+    const disabledBaseUrl = await disabledApp.listen({ host: "127.0.0.1", port: requestedPort });
     try {
-      const csrfRes = await fetch(`${baseUrl}/api/v1/auth/csrf`, { headers: { connection: "close" } });
+      const csrfRes = await fetch(`${disabledBaseUrl}/api/v1/auth/csrf`, { headers: { connection: "close" } });
       const loginCsrf = ((await csrfRes.json()) as { csrfToken: string }).csrfToken;
       const loginCsrfCookie = fetchCookie(csrfRes.headers, "stajz_login_csrf");
-      const loginRes = await fetch(`${baseUrl}/api/v1/auth/login`, {
+      const loginRes = await fetch(`${disabledBaseUrl}/api/v1/auth/login`, {
         method: "POST",
         headers: { "content-type": "application/json", cookie: loginCsrfCookie, "x-csrf-token": loginCsrf, connection: "close" },
         body: JSON.stringify({ accountHandle: "student-a" }),
@@ -1044,14 +1250,14 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       const sessionCookie = fetchCookie(loginRes.headers, "stajz_session");
       const csrfToken = ((await loginRes.json()) as { csrfToken: string }).csrfToken;
 
-      const threadRes = await fetch(`${baseUrl}/api/v1/chat/threads`, {
+      const threadRes = await fetch(`${disabledBaseUrl}/api/v1/chat/threads`, {
         method: "POST",
         headers: { "content-type": "application/json", cookie: sessionCookie, "x-csrf-token": csrfToken, connection: "close" },
         body: JSON.stringify({ title: "Model kapalı testi" }),
       });
       const threadId = ((await threadRes.json()) as { threadId: string }).threadId;
 
-      const disabledRes = await fetch(`${baseUrl}/api/v1/chat/threads/${threadId}/messages`, {
+      const disabledRes = await fetch(`${disabledBaseUrl}/api/v1/chat/threads/${threadId}/messages`, {
         method: "POST",
         headers: {
           accept: "text/event-stream",
@@ -1076,7 +1282,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
         retryable: false,
       });
 
-      const meRes = await fetch(`${baseUrl}/api/v1/auth/me`, { headers: { cookie: sessionCookie } });
+      const meRes = await fetch(`${disabledBaseUrl}/api/v1/auth/me`, { headers: { cookie: sessionCookie } });
       expect(meRes.status).toBe(200);
     } finally {
       await disabledApp.close();

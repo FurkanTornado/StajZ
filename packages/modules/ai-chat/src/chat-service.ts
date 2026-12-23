@@ -47,7 +47,7 @@ export type ControlledChatError = {
 
 export type GenerateChatReplyOutcome =
   | { readonly kind: "reply"; readonly reply: VerifiedChatReply }
-  | { readonly kind: "error"; readonly error: ControlledChatError; readonly aiExecution: AiExecution }
+  | { readonly kind: "error"; readonly error: ControlledChatError; readonly aiExecution: AiExecution | null }
   | { readonly kind: "aborted" };
 
 export type GenerateChatReplyInput = {
@@ -323,7 +323,7 @@ export class ChatService {
           message: "Yapılandırılan yapay zeka sağlayıcısı sohbet yanıtı yeteneğini desteklemiyor.",
           retryable: false,
         },
-        aiExecution: disabledExec,
+        aiExecution: null,
       };
     }
 
@@ -350,7 +350,7 @@ export class ChatService {
             message: "Yanıt servisi geçersiz yürütme bilgisi döndürdü.",
             retryable: true,
           },
-          aiExecution: disabledExec,
+          aiExecution: null,
         };
       }
 
@@ -384,10 +384,12 @@ export class ChatService {
       if (error instanceof RequestAbortedError || input.signal?.aborted) {
         return { kind: "aborted" };
       }
+      // ChatCompletionPort / AiPortError does not expose the connected provider's execution mode
+      // (mock/local/hosted) on failure; never mislabel a connected provider as "disabled" or fabricate a mode.
       return {
         kind: "error",
         error: mapProviderError(error),
-        aiExecution: disabledExec,
+        aiExecution: null,
       };
     }
   }

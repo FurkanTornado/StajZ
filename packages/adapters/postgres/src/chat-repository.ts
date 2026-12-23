@@ -28,6 +28,349 @@ type Database = NodePgDatabase<typeof schema>;
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const DEFAULT_MIN_COVERAGE = 0.4;
 
+const TURKISH_QUERY_STOPWORDS = new Set([
+  // Question / interrogative words
+  "ne",
+  "nedir",
+  "neler",
+  "nelerdir",
+  "kac",
+  "kactir",
+  "kadar",
+  "nere",
+  "nereye",
+  "nerede",
+  "nereden",
+  "neresi",
+  "nasil",
+  "hangi",
+  "hangisi",
+  "hangileri",
+  "kim",
+  "kime",
+  "kimi",
+  "kimin",
+  "niye",
+  "neden",
+  "nicin",
+  // Question particles, connectors, pronouns, and conversational fillers
+  "mi",
+  "misin",
+  "misiniz",
+  "midir",
+  "mu",
+  "musun",
+  "musunuz",
+  "mudur",
+  "ve",
+  "veya",
+  "ya",
+  "da",
+  "de",
+  "ile",
+  "icin",
+  "bir",
+  "bu",
+  "su",
+  "o",
+  "bana",
+  "ben",
+  "benim",
+  "biz",
+  "siz",
+  "acaba",
+  "lutfen",
+  "hakkinda",
+  "ilgili",
+  "konusunda",
+  // Pure light/auxiliary verbs in questions (e.g. "teslim edeceğim", "nasıl yapılır")
+  "etmek",
+  "eder",
+  "ederim",
+  "edecegim",
+  "edebilir",
+  "edebilirim",
+  "edilir",
+  "ediliyor",
+  "etmeliyim",
+  "etmeli",
+  "olur",
+  "oluyor",
+  "olabilir",
+  "olmali",
+  "olmalidir",
+  "yapar",
+  "yaparim",
+  "yapilir",
+  "yapabilir",
+  "yapabilirim",
+  "yapacagim",
+  "yapmaliyim",
+  "gerekiyor",
+  "gerekir",
+  "gereklidir",
+  "lazim",
+  "var",
+  "yok",
+]);
+
+const TURKISH_NOMINAL_SUFFIXES: readonly string[] = [
+  "larimizdan",
+  "lerimizden",
+  "larinizdan",
+  "lerinizden",
+  "larimizda",
+  "lerimizde",
+  "larinizda",
+  "lerinizde",
+  "larindan",
+  "lerinden",
+  "larimiza",
+  "lerimize",
+  "lariniza",
+  "lerinize",
+  "larimizi",
+  "lerimizi",
+  "larinizi",
+  "lerinizi",
+  "larimiz",
+  "lerimiz",
+  "lariniz",
+  "leriniz",
+  "larinda",
+  "lerinde",
+  "larina",
+  "lerine",
+  "larini",
+  "lerini",
+  "lardan",
+  "lerden",
+  "larin",
+  "lerin",
+  "larda",
+  "lerde",
+  "lara",
+  "lere",
+  "lari",
+  "leri",
+  "lar",
+  "ler",
+  "sindan",
+  "sinden",
+  "sundan",
+  "sunden",
+  "indan",
+  "inden",
+  "undan",
+  "unden",
+  "imdan",
+  "imden",
+  "umdan",
+  "umden",
+  "sinda",
+  "sinde",
+  "sunda",
+  "sunde",
+  "inda",
+  "inde",
+  "unda",
+  "unde",
+  "imda",
+  "imde",
+  "umda",
+  "umde",
+  "sinin",
+  "sunun",
+  "inin",
+  "unun",
+  "imin",
+  "umin",
+  "sina",
+  "sine",
+  "suna",
+  "sune",
+  "sini",
+  "sunu",
+  "ina",
+  "ine",
+  "una",
+  "une",
+  "ini",
+  "unu",
+  "ima",
+  "ime",
+  "uma",
+  "ume",
+  "imi",
+  "umu",
+  "dan",
+  "den",
+  "tan",
+  "ten",
+  "nda",
+  "nde",
+  "da",
+  "de",
+  "ta",
+  "te",
+  "si",
+  "su",
+  "yi",
+  "yu",
+  "ya",
+  "ye",
+  "in",
+  "un",
+  "im",
+  "um",
+  "i",
+  "u",
+  "a",
+  "e",
+];
+
+const DELIVERY_ACTION_TOKENS = new Set([
+  "teslim",
+  "teslimi",
+  "teslimat",
+  "verecegim",
+  "veririm",
+  "verilir",
+  "verilecek",
+  "vermeliyim",
+  "yukleyecegim",
+  "yuklerim",
+  "yuklenir",
+  "yuklenecek",
+  "yuklemeliyim",
+  "gonderecegim",
+  "gonderilir",
+  "gonderirim",
+  "iletecegim",
+  "iletilir",
+  "iletirim",
+]);
+
+const DURATION_CONCEPT_TOKENS = new Set([
+  "sure",
+  "suresi",
+  "suresini",
+  "suresinde",
+  "suresince",
+  "surer",
+  "surmektedir",
+  "suruyor",
+]);
+
+function foldTurkishToAscii(value: string): string {
+  return value
+    .normalize("NFC")
+    .toLocaleLowerCase("tr-TR")
+    .replace(/ç/g, "c")
+    .replace(/ğ/g, "g")
+    .replace(/ı/g, "i")
+    .replace(/ö/g, "o")
+    .replace(/ş/g, "s")
+    .replace(/ü/g, "u");
+}
+
+function sanitizeLexeme(token: string): string {
+  return token.replace(/[^\p{L}\p{N}]/gu, "");
+}
+
+function stripTurkishNominalSuffix(token: string): string {
+  for (const suffix of TURKISH_NOMINAL_SUFFIXES) {
+    if (token.endsWith(suffix) && token.length - suffix.length >= 3) {
+      return token.slice(0, token.length - suffix.length);
+    }
+  }
+  return token;
+}
+
+type RetrievalConcept = {
+  readonly key: string;
+  readonly tsquery: string;
+};
+
+function buildConceptForToken(rawToken: string): RetrievalConcept | null {
+  const token = sanitizeLexeme(rawToken);
+  if (token.length === 0) return null;
+
+  if (/^staj(?:[a-z]+)?$/.test(token)) {
+    return { key: "staj", tsquery: "'staj':*" };
+  }
+
+  if (/^gun(?:u(?:dur|nden|ne|nu|n)?|luk|ler(?:i|de|den)?|den|de|e|i)?$/.test(token)) {
+    return { key: "gun", tsquery: "'gun':*" };
+  }
+
+  if (DURATION_CONCEPT_TOKENS.has(token)) {
+    return {
+      key: "sure",
+      tsquery: "'sure':* | 'surer' | 'gun':* | 'hafta':* | 'ay' | 'aydir' | 'aylik'",
+    };
+  }
+
+  if (/^(?:belge|evrak)[a-z]*$/.test(token)) {
+    return { key: "belge", tsquery: "'belge':* | 'evrak':*" };
+  }
+
+  if (DELIVERY_ACTION_TOKENS.has(token)) {
+    return {
+      key: "teslim",
+      tsquery: "'teslim':* | 'verilir' | 'verilecek' | 'yuklenir' | 'yuklenecek' | 'gonderilir' | 'iletilir'",
+    };
+  }
+
+  const variants = new Set<string>();
+  const isDigitsOnly = /^\d+$/.test(token);
+  variants.add(isDigitsOnly || token.length < 4 ? `'${token}'` : `'${token}':*`);
+
+  if (!isDigitsOnly && token.length >= 5) {
+    const stem = stripTurkishNominalSuffix(token);
+    if (stem !== token) {
+      if (stem.length >= 4) {
+        variants.add(`'${stem}':*`);
+        if (stem.endsWith("g")) {
+          variants.add(`'${stem.slice(0, -1)}k':*`);
+        } else if (stem.endsWith("k")) {
+          variants.add(`'${stem.slice(0, -1)}g':*`);
+        }
+      } else if (stem.length >= 3) {
+        variants.add(`'${stem}'`);
+      }
+    }
+    if (token.endsWith("k") && token.length >= 5) {
+      variants.add(`'${token.slice(0, -1)}g':*`);
+    }
+  }
+
+  const canonicalKey = !isDigitsOnly && token.length >= 5 ? stripTurkishNominalSuffix(token) : token;
+  return {
+    key: canonicalKey.length >= 3 ? canonicalKey : token,
+    tsquery: [...variants].join(" | "),
+  };
+}
+
+export function buildRetrievalQueryConcepts(rawQuery: string): readonly RetrievalConcept[] {
+  const folded = foldTurkishToAscii(rawQuery);
+  const allTokens = [...folded.matchAll(/[\p{L}\p{N}]+/gu)].map((match) => match[0]);
+  if (allTokens.length === 0) return [];
+
+  const meaningful = allTokens.filter((token) => !TURKISH_QUERY_STOPWORDS.has(token));
+  const selectedTokens = meaningful.length > 0 ? meaningful : allTokens;
+
+  const byKey = new Map<string, RetrievalConcept>();
+  for (const token of selectedTokens) {
+    const concept = buildConceptForToken(token);
+    if (concept === null) continue;
+    if (!byKey.has(concept.key)) {
+      byKey.set(concept.key, concept);
+    }
+  }
+  return [...byKey.values()];
+}
+
 type RetrievalRow = {
   chunk_id: string;
   knowledge_version_id: string;
@@ -62,48 +405,73 @@ function mapRetrievalRow(row: RetrievalRow): RetrievedKnowledgeChunk {
 }
 
 /**
- * Full-text retrieval SQL where scope, status, and effective-date filters are applied
+ * Full-text retrieval SQL where scope, status, effective-date, and highest effective published
+ * version per document (DISTINCT ON knowledge_document_id ORDER BY version DESC) are applied
  * strictly BEFORE ranking and LIMIT inside the same query.
  */
 export const POSTGRES_TEXT_RETRIEVAL_SQL = `
-WITH query_info AS (
-  SELECT tsvector_to_array(
-    to_tsvector('turkish', lower(translate(normalize($1::text, NFC), 'Iİ', 'ıi')))
-  ) AS lexemes
-),
-query_ts AS (
+WITH query_concepts AS (
   SELECT
-    qi.lexemes,
-    cardinality(qi.lexemes)::double precision AS total_count,
-    (
-      SELECT to_tsquery('turkish', string_agg(quote_literal(lex), ' | '))
-      FROM unnest(qi.lexemes) AS lex
-    ) AS or_query
-  FROM query_info qi
-  WHERE cardinality(qi.lexemes) > 0
+    c.concept_key,
+    to_tsquery('simple', c.tsquery_text) AS concept_query
+  FROM unnest($1::text[], $2::text[]) AS c(concept_key, tsquery_text)
+),
+query_meta AS (
+  SELECT
+    count(*)::double precision AS total_count,
+    to_tsquery('simple', string_agg('(' || tsquery_text || ')', ' | ')) AS combined_query
+  FROM unnest($2::text[]) AS tsquery_text
+),
+active_versions AS (
+  SELECT DISTINCT ON (kv.knowledge_document_id)
+    kv.id AS knowledge_version_id,
+    kd.title AS title,
+    kv.version AS version
+  FROM knowledge_versions kv
+  INNER JOIN knowledge_documents kd ON kd.id = kv.knowledge_document_id
+  WHERE
+    kd.institution_id = $3::uuid
+    AND (kd.department_id IS NULL OR kd.department_id = $4::uuid)
+    AND (kd.term_id IS NULL OR kd.term_id = $5::uuid)
+    AND kv.status = 'published'
+    AND kv.effective_from <= $6::date
+    AND (kv.effective_to IS NULL OR kv.effective_to >= $6::date)
+  ORDER BY kv.knowledge_document_id, kv.version DESC
 ),
 filtered_candidates AS (
   SELECT
     kc.id AS chunk_id,
-    kv.id AS knowledge_version_id,
-    kd.title AS title,
-    kv.version AS version,
+    av.knowledge_version_id,
+    av.title,
+    av.version,
     kc.page_or_section_ref AS page_or_section_ref,
     kc.content_text AS content_text,
-    to_tsvector(
-      'turkish',
-      lower(translate(normalize(kd.title || ' ' || kc.page_or_section_ref || ' ' || kc.content_text, NFC), 'Iİ', 'ıi'))
+    (
+      to_tsvector(
+        'simple',
+        translate(
+          lower(translate(normalize(av.title || ' ' || kc.page_or_section_ref || ' ' || kc.content_text, NFC), 'Iİ', 'ıi')),
+          'çğıöşü',
+          'cgiosu'
+        )
+      )
+      ||
+      array_to_tsvector(
+        ARRAY(
+          SELECT DISTINCT translate(lex, 'çğıöşü', 'cgiosu')
+          FROM unnest(
+            tsvector_to_array(
+              to_tsvector(
+                'turkish',
+                lower(translate(normalize(av.title || ' ' || kc.page_or_section_ref || ' ' || kc.content_text, NFC), 'Iİ', 'ıi'))
+              )
+            )
+          ) AS lex
+        )
+      )
     ) AS search_vector
-  FROM knowledge_chunks kc
-  INNER JOIN knowledge_versions kv ON kv.id = kc.knowledge_version_id
-  INNER JOIN knowledge_documents kd ON kd.id = kv.knowledge_document_id
-  WHERE
-    kd.institution_id = $2::uuid
-    AND (kd.department_id IS NULL OR kd.department_id = $3::uuid)
-    AND (kd.term_id IS NULL OR kd.term_id = $4::uuid)
-    AND kv.status = 'published'
-    AND kv.effective_from <= $5::date
-    AND (kv.effective_to IS NULL OR kv.effective_to >= $5::date)
+  FROM active_versions av
+  INNER JOIN knowledge_chunks kc ON kc.knowledge_version_id = av.knowledge_version_id
 ),
 scored AS (
   SELECT
@@ -113,16 +481,17 @@ scored AS (
     fc.version,
     fc.page_or_section_ref,
     fc.content_text,
-    ts_rank_cd(fc.search_vector, qt.or_query) AS raw_rank,
+    ts_rank(fc.search_vector, qm.combined_query) AS raw_rank,
     (
-      SELECT array_agg(q_lex ORDER BY q_lex)
-      FROM unnest(qt.lexemes) AS q_lex
-      WHERE q_lex = ANY(tsvector_to_array(fc.search_vector))
-    ) AS matched_lexemes,
-    qt.total_count
+      SELECT array_agg(qc.concept_key ORDER BY qc.concept_key)
+      FROM query_concepts qc
+      WHERE fc.search_vector @@ qc.concept_query
+    ) AS matched_concepts,
+    qm.total_count
   FROM filtered_candidates fc
-  CROSS JOIN query_ts qt
-  WHERE fc.search_vector @@ qt.or_query
+  CROSS JOIN query_meta qm
+  WHERE qm.total_count > 0
+    AND fc.search_vector @@ qm.combined_query
 )
 SELECT
   chunk_id,
@@ -131,18 +500,18 @@ SELECT
   version,
   page_or_section_ref,
   content_text,
-  (raw_rank + (coalesce(cardinality(matched_lexemes), 0)::double precision / total_count)) AS score
+  (raw_rank + (coalesce(cardinality(matched_concepts), 0)::double precision / total_count)) AS score
 FROM scored
 WHERE
-  coalesce(cardinality(matched_lexemes), 0) > 0
-  AND (coalesce(cardinality(matched_lexemes), 0)::double precision / total_count) >= $6::double precision
+  coalesce(cardinality(matched_concepts), 0) > 0
+  AND (coalesce(cardinality(matched_concepts), 0)::double precision / total_count) >= $7::double precision
   AND NOT (
-    coalesce(cardinality(matched_lexemes), 0) = 1
+    coalesce(cardinality(matched_concepts), 0) = 1
     AND total_count > 1
-    AND matched_lexemes = ARRAY['staj']::text[]
+    AND matched_concepts = ARRAY['staj']::text[]
   )
 ORDER BY score DESC, version DESC, chunk_id ASC
-LIMIT $7::integer
+LIMIT $8::integer
 `;
 
 export class PostgresKnowledgeRetrievalRepository implements KnowledgeRetrievalPort {
@@ -160,9 +529,12 @@ export class PostgresKnowledgeRetrievalRepository implements KnowledgeRetrievalP
     if (trimmed.length === 0) return [];
     assertIsoDate(query.effectiveDate);
     const limit = clampLimit(query.limit);
+    const concepts = buildRetrievalQueryConcepts(trimmed);
+    if (concepts.length === 0) return [];
 
     const result = await this.pool.query<RetrievalRow>(POSTGRES_TEXT_RETRIEVAL_SQL, [
-      trimmed,
+      concepts.map((c) => c.key),
+      concepts.map((c) => c.tsquery),
       query.institutionId,
       query.departmentId,
       query.termId,
@@ -177,22 +549,16 @@ export class PostgresKnowledgeRetrievalRepository implements KnowledgeRetrievalP
 
 /**
  * Optional pgvector retrieval SQL enforcing the exact same scope/status/effective-date
- * pre-filter BEFORE cosine distance ordering and LIMIT.
+ * and highest-effective-published-version-per-document pre-filter BEFORE cosine distance ordering and LIMIT.
  */
 export const POSTGRES_PGVECTOR_RETRIEVAL_SQL = `
-WITH filtered_candidates AS (
-  SELECT
-    kc.id AS chunk_id,
+WITH active_versions AS (
+  SELECT DISTINCT ON (kv.knowledge_document_id)
     kv.id AS knowledge_version_id,
     kd.title AS title,
-    kv.version AS version,
-    kc.page_or_section_ref AS page_or_section_ref,
-    kc.content_text AS content_text,
-    (1.0 - (kce.embedding <=> $7::vector)) AS score
-  FROM knowledge_chunks kc
-  INNER JOIN knowledge_versions kv ON kv.id = kc.knowledge_version_id
+    kv.version AS version
+  FROM knowledge_versions kv
   INNER JOIN knowledge_documents kd ON kd.id = kv.knowledge_document_id
-  INNER JOIN knowledge_chunk_embeddings kce ON kce.knowledge_chunk_id = kc.id
   WHERE
     kd.institution_id = $1::uuid
     AND (kd.department_id IS NULL OR kd.department_id = $2::uuid)
@@ -200,7 +566,22 @@ WITH filtered_candidates AS (
     AND kv.status = 'published'
     AND kv.effective_from <= $4::date
     AND (kv.effective_to IS NULL OR kv.effective_to >= $4::date)
-    AND kce.embedding_model_id = $5::varchar
+  ORDER BY kv.knowledge_document_id, kv.version DESC
+),
+filtered_candidates AS (
+  SELECT
+    kc.id AS chunk_id,
+    av.knowledge_version_id,
+    av.title,
+    av.version,
+    kc.page_or_section_ref AS page_or_section_ref,
+    kc.content_text AS content_text,
+    (1.0 - (kce.embedding <=> $7::vector)) AS score
+  FROM active_versions av
+  INNER JOIN knowledge_chunks kc ON kc.knowledge_version_id = av.knowledge_version_id
+  INNER JOIN knowledge_chunk_embeddings kce ON kce.knowledge_chunk_id = kc.id
+  WHERE
+    kce.embedding_model_id = $5::varchar
     AND kce.embedding_dimensions = $6::integer
 )
 SELECT

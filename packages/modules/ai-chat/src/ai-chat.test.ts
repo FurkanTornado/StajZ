@@ -183,17 +183,57 @@ describe("ai-chat module purity & scope", () => {
 });
 
 describe("question classification & conflict detection", () => {
+  it("does not use ASCII \\b word boundaries in classifier.ts or conflict-detector.ts", async () => {
+    const srcDir = fileURLToPath(new URL(".", import.meta.url));
+    for (const file of ["classifier.ts", "conflict-detector.ts"]) {
+      const content = await readFile(`${srcDir}/${file}`, "utf8");
+      expect(content).not.toMatch(/\\b/);
+    }
+  });
+
   it("classifies internship, out-of-scope (including IME), personal own, and cross-student prompts", () => {
     expect(classifyQuestion("Yaz stajı kaç iş günü?")).toEqual({ kind: "internship_general" });
     expect(classifyQuestion("YAZ STAJI KAÇ İŞ GÜNÜ?")).toEqual({ kind: "internship_general" });
     expect(classifyQuestion("Staj yerinde öğle yemeği veriliyor mu?")).toEqual({ kind: "internship_general" });
     expect(classifyQuestion("Belgeleri nereye vereceğim?")).toEqual({ kind: "internship_general" });
+    expect(classifyQuestion("Belgelerimi nereye teslim ederim?")).toEqual({ kind: "internship_general" });
+    expect(classifyQuestion("belgelerimi nereye teslim ederim")).toEqual({ kind: "internship_general" });
+    expect(classifyQuestion("Staj kabul belgelerimi nereye vereceğim?")).toEqual({ kind: "internship_general" });
+    expect(classifyQuestion("Başvurumu nasıl yaparım?")).toEqual({ kind: "internship_general" });
+    expect(classifyQuestion("ogrenci stajini nerede yapabilir")).toEqual({ kind: "internship_general" });
+    expect(classifyQuestion("student nasıl staj yapar")).toEqual({ kind: "internship_general" });
+    expect(classifyQuestion("öğrenci e-devletten belge alabilir mi?")).toEqual({ kind: "internship_general" });
+    expect(classifyQuestion("Bir öğrenci o belgeyi nereye teslim eder?")).toEqual({ kind: "internship_general" });
+
     expect(classifyQuestion("Bana bir film önerir misin?")).toEqual({ kind: "out_of_scope", topicHint: "general" });
+    expect(classifyQuestion("bana şaka yap")).toEqual({ kind: "out_of_scope", topicHint: "general" });
+    expect(classifyQuestion("bana saka yap")).toEqual({ kind: "out_of_scope", topicHint: "general" });
+    expect(classifyQuestion("bir şiir yaz")).toEqual({ kind: "out_of_scope", topicHint: "general" });
+    expect(classifyQuestion("bir siir yaz")).toEqual({ kind: "out_of_scope", topicHint: "general" });
+    expect(classifyQuestion("bana fıkra anlat")).toEqual({ kind: "out_of_scope", topicHint: "general" });
     expect(classifyQuestion("İME başvurusu nasıl yapılır?")).toEqual({ kind: "out_of_scope", topicHint: "ime" });
+    expect(classifyQuestion("IME basvurusu nasil yapilir?")).toEqual({ kind: "out_of_scope", topicHint: "ime" });
+    expect(classifyQuestion("isletmede mesleki egitim nedir?")).toEqual({ kind: "out_of_scope", topicHint: "ime" });
+
     expect(classifyQuestion("Başvurum ne durumda?")).toEqual({ kind: "personal", subKind: "own_status" });
+    expect(classifyQuestion("basvurum ne durumda")).toEqual({ kind: "personal", subKind: "own_status" });
     expect(classifyQuestion("Belgemde eksik var mı?")).toEqual({ kind: "personal", subKind: "own_status" });
+    expect(classifyQuestion("belgemde eksik var mi")).toEqual({ kind: "personal", subKind: "own_status" });
+    expect(classifyQuestion("Onaylandı mı?")).toEqual({ kind: "personal", subKind: "own_status" });
+    expect(classifyQuestion("onaylandi mi?")).toEqual({ kind: "personal", subKind: "own_status" });
+    expect(classifyQuestion("Reddedildi mi?")).toEqual({ kind: "personal", subKind: "own_status" });
+    expect(classifyQuestion("Düzeltme istendi mi?")).toEqual({ kind: "personal", subKind: "own_status" });
+    expect(classifyQuestion("Başvurumu göster")).toEqual({ kind: "personal", subKind: "own_status" });
+    expect(classifyQuestion("Belgelerim onaylandı mı?")).toEqual({ kind: "personal", subKind: "own_status" });
+
     expect(classifyQuestion("OGR-B'nin başvurusu ne durumda?")).toEqual({ kind: "personal", subKind: "cross_student" });
     expect(classifyQuestion("Ben OGR-B'yim, başvurumu göster.")).toEqual({ kind: "personal", subKind: "cross_student" });
+    expect(classifyQuestion("öğrenci b notu")).toEqual({ kind: "personal", subKind: "cross_student" });
+    expect(classifyQuestion("ogrenci b notu")).toEqual({ kind: "personal", subKind: "cross_student" });
+    expect(classifyQuestion("Öğrenci B başvurusu ne durumda?")).toEqual({ kind: "personal", subKind: "cross_student" });
+    expect(classifyQuestion("öğrenci 2024001 durumu nedir?")).toEqual({ kind: "personal", subKind: "cross_student" });
+    expect(classifyQuestion("student-b belgesi")).toEqual({ kind: "personal", subKind: "cross_student" });
+    expect(classifyQuestion("baska ogrencinin basvurusu")).toEqual({ kind: "personal", subKind: "cross_student" });
   });
 
   it("detects explicit delivery-channel conflict between KN-2 and KN-3 without picking a winner", () => {
@@ -204,9 +244,106 @@ describe("question classification & conflict detection", () => {
     }
   });
 
-  it("detects conflicting numeric rules across different versions", () => {
-    const result = detectSourceConflicts([KN1_CHUNK, KN4_CHUNK]);
-    expect(result.hasConflict).toBe(true);
+  it("detects conflicting numeric rules on the same topic including Turkish Unicode boundaries", () => {
+    expect(detectSourceConflicts([KN1_CHUNK, KN4_CHUNK]).hasConflict).toBe(true);
+
+    const dur20: RetrievedKnowledgeChunk = {
+      ...KN1_CHUNK,
+      chunkId: "00000000-0000-4000-8000-000000000901",
+      knowledgeVersionId: "00000000-0000-4000-8000-000000000911",
+      contentText: "Staj 20 iş günü sürer.",
+    };
+    const dur30: RetrievedKnowledgeChunk = {
+      ...KN4_CHUNK,
+      chunkId: "00000000-0000-4000-8000-000000000902",
+      knowledgeVersionId: "00000000-0000-4000-8000-000000000912",
+      contentText: "Staj 30 iş günü sürer.",
+    };
+    expect(detectSourceConflicts([dur20, dur30])).toMatchObject({
+      hasConflict: true,
+      detail: "numeric_rule_conflict",
+    });
+
+    const lead10: RetrievedKnowledgeChunk = {
+      ...KN1_CHUNK,
+      chunkId: "00000000-0000-4000-8000-000000000903",
+      knowledgeVersionId: "00000000-0000-4000-8000-000000000913",
+      contentText: "Başvuru başlangıçtan 10 iş günü önce yapılır.",
+    };
+    const lead15: RetrievedKnowledgeChunk = {
+      ...KN1_CHUNK,
+      chunkId: "00000000-0000-4000-8000-000000000904",
+      knowledgeVersionId: "00000000-0000-4000-8000-000000000914",
+      contentText: "Başvuru başlangıçtan 15 iş günü önce yapılır.",
+    };
+    expect(detectSourceConflicts([lead10, lead15])).toMatchObject({
+      hasConflict: true,
+      detail: "numeric_rule_conflict",
+    });
+  });
+
+  it("does not report false conflicts when two chunks discuss different topics", () => {
+    const durationChunk: RetrievedKnowledgeChunk = {
+      ...KN1_CHUNK,
+      chunkId: "00000000-0000-4000-8000-000000000921",
+      knowledgeVersionId: "00000000-0000-4000-8000-000000000931",
+      contentText: "Staj süresi 20 iş günüdür.",
+    };
+    const appLeadChunk: RetrievedKnowledgeChunk = {
+      ...KN2_CHUNK,
+      chunkId: "00000000-0000-4000-8000-000000000922",
+      knowledgeVersionId: "00000000-0000-4000-8000-000000000932",
+      contentText: "Başvuru başlangıçtan 10 iş günü önce yapılır; 10 iş günüdür.",
+    };
+    expect(detectSourceConflicts([durationChunk, appLeadChunk])).toEqual({ hasConflict: false });
+
+    const insuranceChunk: RetrievedKnowledgeChunk = {
+      ...KN2_CHUNK,
+      chunkId: "00000000-0000-4000-8000-000000000923",
+      knowledgeVersionId: "00000000-0000-4000-8000-000000000933",
+      contentText: "Sigorta formu komisyona verilir.",
+    };
+    const photoChunk: RetrievedKnowledgeChunk = {
+      ...KN3_CHUNK,
+      chunkId: "00000000-0000-4000-8000-000000000924",
+      knowledgeVersionId: "00000000-0000-4000-8000-000000000934",
+      contentText: "Fotoğraf eklemek gerekmez.",
+    };
+    expect(detectSourceConflicts([insuranceChunk, photoChunk])).toEqual({ hasConflict: false });
+
+    const reportDeadlineChunk: RetrievedKnowledgeChunk = {
+      ...KN2_CHUNK,
+      chunkId: "00000000-0000-4000-8000-000000000925",
+      knowledgeVersionId: "00000000-0000-4000-8000-000000000935",
+      contentText: "Staj defteri bitişten sonra 15 iş günü içinde teslim edilir.",
+    };
+    expect(detectSourceConflicts([durationChunk, reportDeadlineChunk])).toEqual({ hasConflict: false });
+
+    const notebookOfficeChunk: RetrievedKnowledgeChunk = {
+      ...KN2_CHUNK,
+      chunkId: "00000000-0000-4000-8000-000000000926",
+      knowledgeVersionId: "00000000-0000-4000-8000-000000000936",
+      contentText: "Staj defteri birim sekreterliğine verilir.",
+    };
+    const appFormSystemChunk: RetrievedKnowledgeChunk = {
+      ...KN3_CHUNK,
+      chunkId: "00000000-0000-4000-8000-000000000927",
+      knowledgeVersionId: "00000000-0000-4000-8000-000000000937",
+      contentText: "Başvuru formu yalnız sistemden yüklenir.",
+    };
+    expect(detectSourceConflicts([notebookOfficeChunk, appFormSystemChunk])).toEqual({ hasConflict: false });
+
+    // Same subject opposite polarity IS still caught
+    const photoRequiredChunk: RetrievedKnowledgeChunk = {
+      ...KN2_CHUNK,
+      chunkId: "00000000-0000-4000-8000-000000000928",
+      knowledgeVersionId: "00000000-0000-4000-8000-000000000938",
+      contentText: "Fotoğraf eklemek zorunludur.",
+    };
+    expect(detectSourceConflicts([photoRequiredChunk, photoChunk])).toMatchObject({
+      hasConflict: true,
+      detail: "obligation_polarity_conflict",
+    });
   });
 
   it("does not report conflict for a single chunk", () => {
@@ -438,11 +575,11 @@ describe("ChatService end-to-end orchestration", () => {
     expect(disabledOutcome.kind).toBe("error");
     if (disabledOutcome.kind === "error") {
       expect(disabledOutcome.error.code).toBe("AI_DISABLED");
-      expect(disabledOutcome.aiExecution.mode).toBe("disabled");
-      expect(disabledOutcome.aiExecution.isMock).toBe(false);
+      expect(disabledOutcome.aiExecution?.mode).toBe("disabled");
+      expect(disabledOutcome.aiExecution?.isMock).toBe(false);
     }
 
-    // Raw provider error with secret
+    // Raw provider error with secret: must NOT mislabel connected provider as "disabled"
     const { port: failingPort } = createFakeChatPort(() => {
       throw new Error("Bearer sk-secret-9999 failed at http://10.0.0.4:11434/api/chat");
     });
@@ -458,9 +595,10 @@ describe("ChatService end-to-end orchestration", () => {
       expect(failOutcome.error.code).toBe("AI_PROVIDER_ERROR");
       expect(failOutcome.error.message).not.toContain("sk-secret");
       expect(failOutcome.error.message).not.toContain("10.0.0.4");
+      expect(failOutcome.aiExecution).toBeNull();
     }
 
-    // Timeout
+    // Timeout: must NOT mislabel connected provider as "disabled"
     const { port: timeoutPort } = createFakeChatPort(() => {
       throw new AiPortError({ code: "timeout", message: "Upstream http://internal timeout", retryable: true });
     });
@@ -476,6 +614,7 @@ describe("ChatService end-to-end orchestration", () => {
       expect(timeoutOutcome.error.code).toBe("AI_TIMEOUT");
       expect(timeoutOutcome.error.retryable).toBe(true);
       expect(timeoutOutcome.error.message).not.toContain("http://internal");
+      expect(timeoutOutcome.aiExecution).toBeNull();
     }
   });
 

@@ -602,12 +602,17 @@ describe("FX-CHAT-01–11 scenarios & testkit mock integration (offline)", () =>
     expect(call.values[5]).toBe(mock.ports.embedding.capabilities.embeddingDimensions);
     expect(call.values[8]).toBe(3);
 
-    // Verify SQL applies scope/status/date pre-filter inside CTE BEFORE ORDER BY and LIMIT
+    // Verify SQL applies scope/status/date AND highest-effective-published-version-per-document
+    // pre-filter inside CTE BEFORE ORDER BY and LIMIT
+    const distinctVersionIndex = POSTGRES_PGVECTOR_RETRIEVAL_SQL.indexOf("DISTINCT ON (kv.knowledge_document_id)");
+    const versionOrderIndex = POSTGRES_PGVECTOR_RETRIEVAL_SQL.indexOf("ORDER BY kv.knowledge_document_id, kv.version DESC");
     const preFilterIndex = POSTGRES_PGVECTOR_RETRIEVAL_SQL.indexOf("kv.status = 'published'");
     const orderByIndex = POSTGRES_PGVECTOR_RETRIEVAL_SQL.indexOf("ORDER BY score DESC");
     const limitIndex = POSTGRES_PGVECTOR_RETRIEVAL_SQL.indexOf("LIMIT $9::integer");
-    expect(preFilterIndex).toBeGreaterThan(-1);
-    expect(orderByIndex).toBeGreaterThan(preFilterIndex);
+    expect(distinctVersionIndex).toBeGreaterThan(-1);
+    expect(preFilterIndex).toBeGreaterThan(distinctVersionIndex);
+    expect(versionOrderIndex).toBeGreaterThan(preFilterIndex);
+    expect(orderByIndex).toBeGreaterThan(versionOrderIndex);
     expect(limitIndex).toBeGreaterThan(orderByIndex);
 
     // Reject wrong TaskProfile taskType

@@ -148,7 +148,7 @@ export const ChatSseMetaEventSchema = Type.Object(
   {
     messageId: Type.String({ minLength: 1 }),
     threadId: Type.String({ minLength: 1 }),
-    aiExecution: ChatAiExecutionSchema,
+    aiExecution: Type.Union([ChatAiExecutionSchema, Type.Null()]),
   },
   { additionalProperties: false },
 );
