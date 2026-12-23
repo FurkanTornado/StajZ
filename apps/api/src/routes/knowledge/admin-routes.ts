@@ -298,7 +298,7 @@ export function registerAdminRoutes(
     setNoStore(reply);
     const session = await context.authenticateMutation(request);
     let body = request.body as CreateAdminKnowledgeDocumentBody;
-    let storageObject: { id: string; bucket: string; key: string } | undefined;
+    let storageObject: { id: string; bucket: string; key: string; checksum: string; byteSize: number } | undefined;
     if (request.isMultipart()) {
       if (!uploadDependencies?.storage) throw new HttpFailure(503, { code: "unavailable", message: "Dosya depolama servisi kullanılamıyor.", retryable: true }, "STORAGE_UNAVAILABLE");
       if (!uploadDependencies.scanner) throw new HttpFailure(503, { code: "unavailable", message: "Zararlı dosya taraması şu anda kullanılamıyor.", retryable: true }, "MALWARE_SCANNER_UNAVAILABLE");
@@ -342,20 +342,16 @@ export function registerAdminRoutes(
       if (!Value.Check(CreateAdminKnowledgeDocumentBodySchema, body)) throw new HttpFailure(400, { code: "invalid_input", message: "Dosya metaverisi geçersiz.", retryable: false }, "INVALID_INPUT");
       const checksum = createHash("sha256").update(multipart.bytes).digest("hex");
       const object = await uploadDependencies.storage.put(multipart.bytes, checksum, mimeTypeFor(type));
-      storageObject = { id: randomUUID(), bucket: object.bucket, key: object.key };
-      try {
-        await database.pool.query("INSERT INTO storage_objects(id,bucket,storage_key,checksum,byte_size) VALUES($1,$2,$3,$4,$5)", [storageObject.id,object.bucket,object.key,checksum,multipart.bytes.byteLength]);
-      } catch (error) { await uploadDependencies.storage.delete(object).catch(() => undefined); throw error; }
+      storageObject = { id: randomUUID(), bucket: object.bucket, key: object.key, checksum, byteSize: multipart.bytes.byteLength };
     } else if (!Value.Check(CreateAdminKnowledgeDocumentBodySchema, body)) {
       throw new HttpFailure(400, { code: "invalid_input", message: "İstek alanları geçersiz.", retryable: false }, "INVALID_INPUT");
     }
     let created;
     try {
       created = await runKnowledge(() => services.knowledge.createDocumentOrVersion(
-        { actor: session.actor, requestId: request.id, now: context.now() }, body, storageObject?.id));
+        { actor: session.actor, requestId: request.id, now: context.now() }, body, storageObject));
     } catch (error) {
       if (storageObject && uploadDependencies?.storage) {
-        await database.pool.query("DELETE FROM storage_objects WHERE id=$1", [storageObject.id]).catch(() => undefined);
         await uploadDependencies.storage.delete({ bucket: storageObject.bucket, key: storageObject.key }).catch(() => undefined);
       }
       throw error;

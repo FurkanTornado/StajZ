@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 
 export type StoredObject = { bucket: string; key: string };
@@ -81,7 +82,11 @@ export function mimeTypeFor(type: "pdf" | "jpeg" | "png" | "docx" | "xlsx"): str
 
 export function createDocumentStorage(environment: NodeJS.ProcessEnv = process.env): DocumentStoragePort {
   const driver = environment.DOCUMENT_STORAGE_DRIVER ?? "local";
-  if (driver === "local") return new LocalDocumentStorage(environment.DOCUMENT_STORAGE_DIR ?? ".local-storage");
+  if (driver === "local") {
+    const root = fileURLToPath(new URL("../../../../", import.meta.url));
+    const configuredDirectory = environment.DOCUMENT_STORAGE_DIR ?? ".local-storage";
+    return new LocalDocumentStorage(isAbsolute(configuredDirectory) ? configuredDirectory : resolve(root, configuredDirectory));
+  }
   if (driver !== "s3") throw new Error("DOCUMENT_STORAGE_DRIVER yalnız local veya s3 olabilir.");
   const bucket = environment.DOCUMENT_S3_BUCKET;
   if (!bucket) throw new Error("DOCUMENT_S3_BUCKET zorunludur.");

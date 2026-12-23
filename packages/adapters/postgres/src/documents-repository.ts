@@ -14,6 +14,27 @@ function mapVersion(row: Row): DocumentVersionRecord {
     isCurrent: row.is_current, createdAt: row.created_at.toISOString(), status: row.application_status,
     ruleSetVersionId: row.rule_set_version_id, policyVersionId: row.policy_version_id };
 }
+type FindingFilter = { status?: string; sourceType?: string };
+function recommendedAction(ruleId: string, status: string, sourceType: string, blocksSubmission: boolean): string {
+  if (status === "technical_error" || sourceType === "system") return "Analiz sırasında teknik bir sorun oluştu. Yeniden deneyebilir veya komisyon incelemesine bırakabilirsin.";
+  if (status === "pass" || status === "not_applicable") return "İşlem gerekmiyor.";
+  if (status === "uncertain") return "Bilgiyi gözden geçir; gerekirse komisyon incelemesine bırak.";
+  const subject = ruleId.startsWith("EK1-") ? "EK-1 belgesindeki ilgili alanı" : "Belgedeki ilgili bilgiyi";
+  if (sourceType === "ai") return `${subject} gözden geçir; gerekirse komisyon incelemesine bırak.`;
+  return blocksSubmission ? `${subject} düzeltip yeni belge sürümünü yükle.` : `${subject} kontrol et.`;
+}
+function mapFinding(row: Row, documentId: string, documentVersionId: string, ruleSetVersionId: string) {
+  const finding = {
+    documentId, documentVersionId, findingId: row.finding_id, ruleId: row.rule_id, ruleSetVersionId,
+    status: row.finding_status ?? row.status, sourceType: row.source_type, blocksSubmission: row.blocks_submission,
+    requiresHumanReview: row.requires_human_review,
+    ...(row.expected === null ? {} : { expectedValue: row.expected }),
+    ...(row.observed === null ? {} : { observedValue: row.observed }),
+    summary: row.explanation, recommendedAction: recommendedAction(row.rule_id, row.finding_status ?? row.status, row.source_type, row.blocks_submission),
+    location: row.location_json ?? { kind: "document" }, ...(row.finding_ai_execution ?? row.ai_execution ? { aiExecution: row.finding_ai_execution ?? row.ai_execution } : {}),
+  };
+  return finding;
+}
 const VERSION_SELECT = `SELECT dv.id AS version_id,d.id AS document_id,d.application_id,d.application_document_type,
   a.student_id,a.department_id,a.status AS application_status,a.rule_set_version_id,a.policy_version_id,
   dv.version_number,dv.storage_object_id,so.bucket,so.storage_key,dv.sha256,dv.mime_type,dv.byte_size,
@@ -43,6 +64,14 @@ export class PostgresDocumentsRepository implements DocumentRepository {
     return rows[0] ? mapVersion(rows[0]) : null;
   }
   async readiness(applicationId: string) { return (await this.readinessMany([applicationId])).get(applicationId) ?? emptyReadiness(); }
+  async analysisJobsForApplication(applicationId: string) {
+    const { rows } = await this.pool.query(`SELECT d.id AS document_id,dv.id AS document_version_id,ar.background_job_id,ar.status
+      FROM documents d JOIN document_versions dv ON dv.id=d.current_version_id AND dv.is_current
+      LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id ORDER BY ax.run_number DESC LIMIT 1) ar ON true
+      WHERE d.application_id=$1 ORDER BY d.application_document_type`, [applicationId]);
+    return rows.filter(row => row.status).map(row => ({ documentId: row.document_id, documentVersionId: row.document_version_id,
+      jobId: row.background_job_id ?? null, status: row.status, reused: true }));
+  }
   async readinessMany(applicationIds: readonly string[]) {
     const result = new Map<string, any>();
     if (applicationIds.length === 0) return result;
@@ -60,14 +89,17 @@ export class PostgresDocumentsRepository implements DocumentRepository {
         SELECT json_agg(json_build_object('documentId',d.id,'applicationDocumentType',d.application_document_type,
           'currentVersionId',dv.id,'versionNumber',dv.version_number,'analysisStatus',ar.status) ORDER BY d.application_document_type) AS items
         FROM documents d LEFT JOIN document_versions dv ON dv.id=d.current_version_id AND dv.is_current
-        LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id AND ax.is_latest_for_version ORDER BY ax.run_number DESC LIMIT 1) ar ON true
+        LEFT JOIN LATERAL (SELECT ax.status FROM analysis_runs ax WHERE ax.document_version_id=dv.id
+          AND ax.status IN ('queued','running','completed','failed','cancelled')
+          ORDER BY CASE WHEN ax.status IN ('queued','running') THEN 0 ELSE 1 END,ax.run_number DESC LIMIT 1) ar ON true
         WHERE d.application_id=a.id
       ) doc_summary ON true
       LEFT JOIN LATERAL (
         SELECT count(*) FILTER (WHERE f.blocks_submission AND f.status='issue') AS blocking_count,
           count(*) FILTER (WHERE f.ai_execution IS NOT NULL AND f.status='issue') AS ai_count,
           count(*) FILTER (WHERE f.status='uncertain') AS uncertain_count,
-          count(*) FILTER (WHERE f.status='technical_error') + count(DISTINCT dv.id) FILTER (WHERE ar.status='failed') AS technical_count
+          count(*) FILTER (WHERE f.status='technical_error' AND ar.status<>'failed')
+            + count(DISTINCT dv.id) FILTER (WHERE ar.status='failed') AS technical_count
         FROM documents d JOIN document_versions dv ON dv.id=d.current_version_id AND dv.is_current
         JOIN analysis_runs ar ON ar.document_version_id=dv.id AND ar.is_latest_for_version
         LEFT JOIN findings f ON f.analysis_run_id=ar.id WHERE d.application_id=a.id
@@ -86,51 +118,78 @@ export class PostgresDocumentsRepository implements DocumentRepository {
     await this.pool.query("UPDATE analysis_runs SET background_job_id=$2 WHERE id=$1 AND status='queued'", [runId, jobId]);
   }
   async markAnalysisFailed(runId: string, message: string): Promise<void> {
-    await this.pool.query("UPDATE analysis_runs SET status='failed',is_active=false,requires_human_review=true,error_summary=$2,completed_at=now() WHERE id=$1 AND status='queued'", [runId, message.slice(0, 300)]);
+    await this.failAnalysis(runId, message, false);
   }
   async analysisByJobId(jobId: string): Promise<any | null> {
     const { rows } = await this.pool.query(`SELECT ar.*,dv.is_current FROM analysis_runs ar JOIN document_versions dv ON dv.id=ar.document_version_id WHERE ar.background_job_id=$1`, [jobId]);
     return rows[0] ? mapAnalysis(rows[0]) : null;
   }
-  async findingsForApplication(applicationId: string): Promise<unknown[]> {
-    const { rows } = await this.pool.query(`SELECT d.id AS document_id,d.application_document_type,d.current_version_id,dv.id AS version_id,
-      ar.id AS analysis_run_id,ar.rule_set_version_id,f.id AS finding_id,f.rule_id,f.rule_version,f.status AS finding_status,f.source_type,
-      f.blocks_submission,f.requires_human_review,f.ai_execution AS finding_ai_execution,f.expected,f.observed,f.explanation,
-      el.location_json,dv.document_type,dv.version_number,dv.is_current
-      FROM documents d LEFT JOIN document_versions dv ON dv.id=d.current_version_id AND dv.is_current
-      LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id AND ax.is_latest_for_version ORDER BY ax.run_number DESC LIMIT 1) ar ON true
-      LEFT JOIN findings f ON f.analysis_run_id=ar.id LEFT JOIN evidence_locations el ON el.id=f.evidence_location_id
-      WHERE d.application_id=$1 ORDER BY d.application_document_type,f.rule_id`, [applicationId]);
-    const grouped = new Map<string, any>();
+  async staleRunningAnalyses(olderThanSeconds: number): Promise<Array<{ id: string; backgroundJobId: string | null }>> {
+    const { rows } = await this.pool.query(`SELECT id,background_job_id FROM analysis_runs
+      WHERE status='running' AND started_at < now() - ($1::int * interval '1 second')`, [olderThanSeconds]);
+    return rows.map(row => ({ id: row.id, backgroundJobId: row.background_job_id }));
+  }
+  async findingsForApplication(applicationId: string): Promise<any | null> {
+    const { rows } = await this.pool.query(`SELECT a.id AS application_id,a.rule_set_version_id,a.policy_version_id,a.status AS application_status,
+      a.company_draft,a.planned_start_date::text AS planned_start_date,a.planned_end_date::text AS planned_end_date,
+      d.id AS document_id,d.application_document_type,d.current_version_id,dv.is_current,
+      terminal.id AS terminal_run_id,terminal.rule_set_version_id AS terminal_rule_set_version_id,terminal.status AS terminal_status,
+      terminal.ai_execution AS terminal_ai_execution,terminal.error_summary AS terminal_error_summary,
+      active.id AS active_run_id,active.background_job_id AS active_job_id,active.status AS active_status,
+      f.id AS finding_id,f.rule_id,f.status AS finding_status,f.source_type,f.blocks_submission,f.requires_human_review,
+      f.ai_execution AS finding_ai_execution,f.expected,f.observed,f.explanation,el.location_json
+      FROM internship_applications a
+      LEFT JOIN documents d ON d.application_id=a.id
+      LEFT JOIN document_versions dv ON dv.id=d.current_version_id AND dv.is_current
+      LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id AND ax.status IN ('completed','failed','cancelled') ORDER BY ax.run_number DESC LIMIT 1) terminal ON true
+      LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id AND ax.status IN ('queued','running') ORDER BY ax.run_number DESC LIMIT 1) active ON true
+      LEFT JOIN findings f ON f.analysis_run_id=terminal.id
+      LEFT JOIN evidence_locations el ON el.id=f.evidence_location_id
+      WHERE a.id=$1 ORDER BY d.application_document_type,f.rule_id`, [applicationId]);
+    if (!rows[0]) return null;
+    const application = rows[0];
+    const documents = new Map<string, any>();
+    const findings: any[] = [];
+    const executions = new Map<string, AiExecution>();
     for (const row of rows) {
-      let item = grouped.get(row.document_id);
-      if (!item) {
-        item = { documentId: row.document_id, applicationDocumentType: row.application_document_type, currentVersionId: row.current_version_id,
-          findings: { documentVersionId: row.version_id, isCurrentVersion: row.is_current ?? false,
-            ...(row.analysis_run_id ? { analysisRunId: row.analysis_run_id, ruleSetVersionId: row.rule_set_version_id } : {}), items: [] } };
-        grouped.set(row.document_id,item);
+      if (!row.document_id || !row.version_id && !row.current_version_id) continue;
+      const documentVersionId = row.current_version_id as string;
+      if (!documents.has(row.document_id)) documents.set(row.document_id, {
+        documentId: row.document_id, documentVersionId,
+        ...(row.terminal_run_id ? { latestAnalysisRunId: row.terminal_run_id } : {}),
+        ...(row.active_job_id ? { activeJobId: row.active_job_id } : {}),
+        ...((row.active_status ?? row.terminal_status) ? { analysisStatus: row.active_status ?? row.terminal_status } : {}),
+      });
+      for (const execution of [row.terminal_ai_execution, row.finding_ai_execution]) {
+        if (execution) executions.set(JSON.stringify(execution), execution as AiExecution);
       }
-      if (row.finding_id) {
-        const finding: Finding = { id: row.finding_id, ruleId: row.rule_id, ruleVersion: row.rule_version,
-          document: { id: row.document_id, type: row.document_type, version: row.version_number }, status: row.finding_status,
-          sourceType: row.source_type, blocksSubmission: row.blocks_submission, ...(row.finding_ai_execution ? { aiExecution: row.finding_ai_execution } : {}),
-          ...(row.expected === null ? {} : { expected: row.expected }), ...(row.observed === null ? {} : { observed: row.observed }),
-          explanation: row.explanation, location: row.location_json ?? { kind: "document" } };
-        item.findings.items.push({ findingId: row.finding_id, finding, requiresHumanReview: row.requires_human_review });
-      }
+      if (row.finding_id) findings.push(mapFinding(row, row.document_id, documentVersionId, row.terminal_rule_set_version_id));
+      else if (row.terminal_status === "failed") findings.push(mapFinding({
+        finding_id: row.terminal_run_id, rule_id: "ANALYSIS-TECHNICAL-ERROR", finding_status: "technical_error",
+        source_type: "system", blocks_submission: false, requires_human_review: true,
+        expected: null, observed: null, explanation: row.terminal_error_summary ?? "Analiz teknik nedenle tamamlanamadı.",
+        location_json: { kind: "document" }, finding_ai_execution: row.terminal_ai_execution,
+      }, row.document_id, documentVersionId, row.terminal_rule_set_version_id));
     }
-    return [...grouped.values()];
+    const hasDocumentWithoutVersion = rows.some(row => row.document_id && !row.current_version_id);
+    const terminal = new Set(["completed", "failed", "cancelled"]);
+    return { application: { id: application.application_id, ruleSetVersionId: application.rule_set_version_id,
+      policyVersionId: application.policy_version_id, status: application.application_status,
+      company: application.company_draft, plannedStartDate: application.planned_start_date,
+      plannedEndDate: application.planned_end_date }, documents: [...documents.values()], findings,
+      allDocumentsAnalyzed: documents.size > 0 && !hasDocumentWithoutVersion && [...documents.values()].every(item => terminal.has(item.analysisStatus)),
+      aiExecutionSummary: [...executions.values()] };
   }
   async analysisInput(runId: string): Promise<any | null> {
     const { rows } = await this.pool.query(`SELECT ar.id AS run_id,ar.status AS run_status,ar.document_version_id,ar.rule_set_version_id,ar.policy_version_id,ar.analysis_profile_version,ar.run_number,ar.trigger_kind,
-      dv.document_id,dv.document_type,dv.version_number,dv.file_name_safe,dv.mime_type,dv.created_at AS uploaded_at,dv.is_current,so.bucket,so.storage_key,
+      dv.document_id,d.application_document_type,dv.document_type,dv.version_number,dv.file_name_safe,dv.mime_type,dv.created_at AS uploaded_at,dv.is_current,so.bucket,so.storage_key,
       a.department_id,a.term_id,a.internship_type,COALESCE((SELECT json_agg(json_build_object('parameterKey',cr.parameter_key,'value',cr.value,'unit',cr.unit)) FROM calendar_rules cr WHERE cr.rule_set_version_id=ar.rule_set_version_id),'[]'::json) AS calendar_rules
       FROM analysis_runs ar JOIN document_versions dv ON dv.id=ar.document_version_id JOIN storage_objects so ON so.id=dv.storage_object_id
       JOIN documents d ON d.id=dv.document_id JOIN internship_applications a ON a.id=d.application_id WHERE ar.id=$1`, [runId]);
     return rows[0] ?? null;
   }
   async beginAnalysis(runId: string, jobId: string): Promise<boolean> {
-    const result = await this.pool.query(`UPDATE analysis_runs SET status='running',started_at=COALESCE(started_at,now()),background_job_id=COALESCE(background_job_id,$2)
+    const result = await this.pool.query(`UPDATE analysis_runs SET status='running',started_at=now(),background_job_id=COALESCE(background_job_id,$2)
       WHERE id=$1 AND (status='queued' OR (status='running' AND background_job_id=$2))`, [runId,jobId]);
     return result.rowCount === 1;
   }
@@ -150,13 +209,41 @@ export class PostgresDocumentsRepository implements DocumentRepository {
             requiresHumanReview && (finding.status === "uncertain" || finding.status === "technical_error" || finding.sourceType === "ai"),
             finding.aiExecution ? JSON.stringify(finding.aiExecution) : null,finding.expected ?? null,finding.observed ?? null,finding.explanation,locationId]);
       }
-      await client.query("UPDATE analysis_runs SET status='completed',is_active=false,requires_human_review=$2,completed_at=now(),error_summary=NULL WHERE id=$1", [runId,requiresHumanReview]);
+      await client.query("UPDATE analysis_runs SET is_latest_for_version=false WHERE document_version_id=$1 AND id<>$2", [run.document_version_id,runId]);
+      await client.query("UPDATE analysis_runs SET status='completed',is_active=false,is_latest_for_version=true,requires_human_review=$2,completed_at=now(),error_summary=NULL WHERE id=$1", [runId,requiresHumanReview]);
       await client.query("COMMIT");
     } catch (error) { await client.query("ROLLBACK"); throw error; }
     finally { client.release(); }
   }
-  async failAnalysis(runId: string, message: string): Promise<void> {
-    await this.pool.query("UPDATE analysis_runs SET status='failed',is_active=false,requires_human_review=true,error_summary=$2,completed_at=now() WHERE id=$1 AND status IN ('queued','running')", [runId,message.slice(0,300)]);
+  async failAnalysis(runId: string, message: string, retry = false): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const { rows } = await client.query("SELECT status,document_version_id,ai_execution FROM analysis_runs WHERE id=$1 FOR UPDATE", [runId]);
+      const run = rows[0];
+      if (!run || run.status === "completed" || run.status === "failed" || run.status === "cancelled") {
+        await client.query("COMMIT");
+        return;
+      }
+      if (retry) {
+        await client.query(`UPDATE analysis_runs SET status='queued',is_active=true,requires_human_review=false,error_summary=NULL,
+          started_at=NULL,completed_at=NULL,is_latest_for_version=false WHERE id=$1`, [runId]);
+      } else {
+        const locationId = randomUUID();
+        await client.query("INSERT INTO evidence_locations(id,document_version_id,kind,location_json) VALUES($1,$2,'document','{\"kind\":\"document\"}'::jsonb)",
+          [locationId,run.document_version_id]);
+        await client.query(`INSERT INTO findings(id,analysis_run_id,document_version_id,rule_id,rule_version,status,source_type,
+          blocks_submission,requires_human_review,ai_execution,explanation,evidence_location_id)
+          VALUES($1,$2,$3,'ANALYSIS-TECHNICAL-ERROR','system-v1','technical_error','system',false,true,$4::jsonb,$5,$6)
+          ON CONFLICT (analysis_run_id,rule_id) DO NOTHING`,
+          [randomUUID(),runId,run.document_version_id,JSON.stringify(run.ai_execution),message.slice(0,300),locationId]);
+        await client.query("UPDATE analysis_runs SET is_latest_for_version=false WHERE document_version_id=$1 AND id<>$2", [run.document_version_id,runId]);
+        await client.query(`UPDATE analysis_runs SET status='failed',is_active=false,is_latest_for_version=true,requires_human_review=true,
+          error_summary=$2,completed_at=now() WHERE id=$1`, [runId,message.slice(0,300)]);
+      }
+      await client.query("COMMIT");
+    } catch (error) { await client.query("ROLLBACK").catch(() => undefined); throw error; }
+    finally { client.release(); }
   }
 }
 function emptyReadiness() { return { documentsSummary: [], documentsReady: false, blocksSubmission: false, blockingIssuesCount: 0, aiWarningsCount: 0, uncertainCount: 0, technicalErrorCount: 0 }; }
@@ -184,12 +271,11 @@ export class PostgresDocumentsTransaction implements DocumentTransaction {
     const version = await this.version(versionId);
     if (!version) throw new DocumentFailure(404,"NOT_FOUND","Kayıt bulunamadı.");
     const runNumber = Number(previous?.run_number ?? 0) + 1;
-    if (previous) await this.client.query("UPDATE analysis_runs SET is_latest_for_version=false WHERE id=$1", [previous.id]);
     const id = randomUUID();
     const aiExecution: AiExecution = { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-document-analysis", modelVersion: "mock-g09-v1", taskProfileId: "mock-document-analysis", taskProfileVersion: "1" };
     const triggerKind = reason === "model_profile_change" ? "model_profile_change" : "manual_retry";
     await this.client.query(`INSERT INTO analysis_runs(id,document_version_id,rule_set_version_id,policy_version_id,analysis_profile_version,run_number,trigger_kind,status,is_active,is_latest_for_version,ai_execution)
-      VALUES($1,$2,$3,$4,1,$5,$6,'queued',true,true,$7::jsonb)`, [id,versionId,version.ruleSetVersionId,version.policyVersionId,runNumber,triggerKind,JSON.stringify(aiExecution)]);
+      VALUES($1,$2,$3,$4,1,$5,$6,'queued',true,false,$7::jsonb)`, [id,versionId,version.ruleSetVersionId,version.policyVersionId,runNumber,triggerKind,JSON.stringify(aiExecution)]);
     return { id, documentVersionId: versionId, runNumber, status: "queued", ruleSetVersionId: version.ruleSetVersionId, policyVersionId: version.policyVersionId,
       analysisProfileVersion: 1, triggerKind, requiresHumanReview: false, aiExecution, backgroundJobId: null, isLatestForVersion: true, reused: false };
   }
@@ -236,15 +322,16 @@ export class PostgresDocumentsTransaction implements DocumentTransaction {
     const aiExecution: AiExecution = { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-document-analysis", modelVersion: "mock-g09-v1", taskProfileId: "mock-document-analysis", taskProfileVersion: "1" };
     await this.client.query(`UPDATE analysis_runs SET is_latest_for_version=false WHERE document_version_id=$1`, [versionId]);
     await this.client.query(`INSERT INTO analysis_runs(id,document_version_id,rule_set_version_id,policy_version_id,analysis_profile_version,run_number,trigger_kind,status,is_active,is_latest_for_version,ai_execution)
-      VALUES($1,$2,$3,$4,1,1,'auto_upload','queued',true,true,$5::jsonb)`, [analysisRunId,versionId,app.ruleSetVersionId,app.policyVersionId,JSON.stringify(aiExecution)]);
+      VALUES($1,$2,$3,$4,1,1,'auto_upload','queued',true,false,$5::jsonb)`, [analysisRunId,versionId,app.ruleSetVersionId,app.policyVersionId,JSON.stringify(aiExecution)]);
     return { documentId, versionId, versionNumber, analysisRunId };
   }
   async documentsForApplication(applicationId: string) {
     const { rows } = await this.client.query(`SELECT d.id AS document_id,d.application_document_type,d.current_version_id,
       dv.id AS version_id,dv.version_number,dv.file_name_safe,dv.mime_type,dv.byte_size,dv.scan_status,dv.is_current,dv.created_at,
-      ar.id AS analysis_run_id,ar.background_job_id,ar.status AS analysis_status
+      terminal.id AS analysis_run_id,active.background_job_id AS active_job_id,COALESCE(active.status,terminal.status) AS analysis_status
       FROM documents d LEFT JOIN document_versions dv ON dv.document_id=d.id
-      LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id AND ax.is_latest_for_version ORDER BY ax.run_number DESC LIMIT 1) ar ON true
+      LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id AND ax.status IN ('queued','running') ORDER BY ax.run_number DESC LIMIT 1) active ON true
+      LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id AND ax.status IN ('completed','failed','cancelled') ORDER BY ax.run_number DESC LIMIT 1) terminal ON true
       WHERE d.application_id=$1 ORDER BY d.application_document_type,dv.version_number DESC`, [applicationId]);
     const byId = new Map<string, any>();
     for (const row of rows) {
@@ -252,7 +339,7 @@ export class PostgresDocumentsTransaction implements DocumentTransaction {
       if (!entry) { entry = { documentId: row.document_id, applicationDocumentType: row.application_document_type, currentVersionId: row.current_version_id, versions: [] }; byId.set(row.document_id, entry); }
       if (row.version_id) entry.versions.push({ versionId: row.version_id, versionNumber: row.version_number, fileNameSafe: row.file_name_safe,
         mimeType: row.mime_type, byteSize: Number(row.byte_size), scanStatus: row.scan_status, isCurrent: row.is_current,
-        ...(row.analysis_run_id ? { latestAnalysisRunId: row.analysis_run_id } : {}), ...(row.background_job_id && (row.analysis_status === "queued" || row.analysis_status === "running") ? { activeJobId: row.background_job_id } : {}),
+        ...(row.analysis_run_id ? { latestAnalysisRunId: row.analysis_run_id } : {}), ...(row.active_job_id && (row.analysis_status === "queued" || row.analysis_status === "running") ? { activeJobId: row.active_job_id } : {}),
         ...(row.analysis_status ? { analysisStatus: row.analysis_status } : {}), createdAt: row.created_at.toISOString() });
     }
     return [...byId.values()];
@@ -270,22 +357,32 @@ export class PostgresDocumentsTransaction implements DocumentTransaction {
     return { documentId: first.document_id, applicationDocumentType: first.application_document_type, currentVersionId: first.current_version_id,
       items: rows.map(row => ({ versionId: row.version_id, versionNumber: row.version_number, isCurrent: row.is_current, sha256: row.sha256.trim(), mimeType: row.mime_type, byteSize: Number(row.byte_size), scanStatus: row.scan_status, ...(row.analysis_run_id ? { latestAnalysisRunId: row.analysis_run_id } : {}), ...(row.analysis_status ? { analysisStatus: row.analysis_status } : {}), ...(row.ai_execution ? { aiExecution: row.ai_execution } : {}), createdAt: row.created_at.toISOString() })) };
   }
-  async findings(versionId: string) {
+  async findings(versionId: string, filter: FindingFilter = {}) {
     const head = await this.client.query(`${VERSION_SELECT} WHERE dv.id=$1`, [versionId]);
     const version = head.rows[0];
     if (!version) return null;
-    const { rows } = await this.client.query(`SELECT ar.id AS analysis_run_id,ar.rule_set_version_id,ar.is_latest_for_version,
+    const { rows } = await this.client.query(`SELECT ar.id AS run_id,ar.rule_set_version_id,ar.status AS analysis_status,
+      ar.error_summary,ar.ai_execution AS run_ai_execution,
       f.*,el.location_json FROM analysis_runs ar LEFT JOIN findings f ON f.analysis_run_id=ar.id
       LEFT JOIN evidence_locations el ON el.id=f.evidence_location_id
-      WHERE ar.document_version_id=$1 ORDER BY ar.run_number DESC,f.rule_id`, [versionId]);
-    const runId = rows[0]?.analysis_run_id;
-    const latestRun = rows.find(row => row.is_latest_for_version) ?? rows[0];
-    const items = latestRun ? rows.filter(row => row.analysis_run_id === latestRun.analysis_run_id && row.id).map(row => {
-      const finding: Finding = { id: row.id, ruleId: row.rule_id, ruleVersion: row.rule_version, document: { id: version.document_id, type: version.document_type, version: version.version_number }, status: row.status, sourceType: row.source_type, blocksSubmission: row.blocks_submission,
-        ...(row.ai_execution ? { aiExecution: row.ai_execution } : {}), ...(row.expected === null ? {} : { expected: row.expected }), ...(row.observed === null ? {} : { observed: row.observed }), explanation: row.explanation, location: row.location_json ?? { kind: "document" } };
-      return { findingId: row.id, finding, requiresHumanReview: row.requires_human_review };
-    }) : [];
-    return { documentVersionId: versionId, isCurrentVersion: version.is_current, ...(latestRun ? { analysisRunId: latestRun.analysis_run_id, ruleSetVersionId: latestRun.rule_set_version_id } : runId ? { analysisRunId: runId } : {}), items };
+      WHERE ar.document_version_id=$1 AND ar.status IN ('completed','failed','cancelled')
+      ORDER BY ar.run_number DESC,f.rule_id`, [versionId]);
+    const latestRunId = rows[0]?.run_id;
+    const latestRuleSetVersionId = rows[0]?.rule_set_version_id;
+    const runRows = latestRunId ? rows.filter(row => row.run_id === latestRunId) : [];
+    const persistedItems = runRows.filter(row => row.id).map(row => mapFinding({
+      ...row, finding_id: row.id, finding_status: row.status, finding_ai_execution: row.ai_execution,
+    }, version.document_id, versionId, latestRuleSetVersionId)).filter((item: any) =>
+      (!filter.status || item.status === filter.status) && (!filter.sourceType || item.sourceType === filter.sourceType));
+    const items = persistedItems.length > 0 || runRows[0]?.analysis_status !== "failed" ? persistedItems : [mapFinding({
+      finding_id: latestRunId, rule_id: "ANALYSIS-TECHNICAL-ERROR", finding_status: "technical_error", source_type: "system",
+      blocks_submission: false, requires_human_review: true, expected: null, observed: null,
+      explanation: runRows[0]?.error_summary ?? "Analiz teknik nedenle tamamlanamadı.", location_json: { kind: "document" },
+      finding_ai_execution: runRows[0]?.run_ai_execution,
+    }, version.document_id, versionId, latestRuleSetVersionId)].filter((item: any) =>
+      (!filter.status || item.status === filter.status) && (!filter.sourceType || item.sourceType === filter.sourceType));
+    return { documentVersionId: versionId, isCurrentVersion: version.is_current, ...(latestRunId ? { analysisRunId: latestRunId } : {}),
+      ruleSetVersionId: version.rule_set_version_id, items: items.map(({ documentId: _documentId, documentVersionId: _documentVersionId, ...item }: any) => item) };
   }
   async analysisRun(runId: string) {
     const { rows } = await this.client.query("SELECT * FROM analysis_runs WHERE id=$1", [runId]);

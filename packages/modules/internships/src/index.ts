@@ -12,9 +12,11 @@ export type DocumentReadiness = {
   documentsSummary: unknown[]; documentsReady: boolean; blocksSubmission: boolean;
   blockingIssuesCount: number; aiWarningsCount: number; uncertainCount: number; technicalErrorCount: number;
 };
+export type SubmissionAnalysisJob = { documentId: string; documentVersionId: string; jobId: string | null; status: string; reused: boolean };
 export interface SubmissionEvidencePort {
   read(applicationId: string): Promise<DocumentReadiness>;
   readMany?(applicationIds: readonly string[]): Promise<Map<string, DocumentReadiness>>;
+  analysisJobs?(applicationId: string): Promise<SubmissionAnalysisJob[]>;
 }
 export const pendingDocuments: SubmissionEvidencePort = {
   async read() {
@@ -25,6 +27,13 @@ export const pendingDocuments: SubmissionEvidencePort = {
 export type InternshipActor = ActorContext & { studentDepartmentId?: string };
 export type RuleBinding = { policyVersionId: string; ruleSetVersionId: string };
 export type ApplicationFields = { company: CompanyDraft | null; plannedStartDate: string | null; plannedEndDate: string | null };
+export function canSubmitApplication(
+  application: Pick<Application, "status" | "company" | "plannedStartDate" | "plannedEndDate">,
+  evidence: Pick<DocumentReadiness, "documentsReady" | "blocksSubmission">,
+): boolean {
+  return ["TASLAK", "DUZELTME_ISTENDI"].includes(application.status) && evidence.documentsReady && !evidence.blocksSubmission &&
+    !!application.company?.name?.trim() && !!application.plannedStartDate && !!application.plannedEndDate;
+}
 export type EventInput = Omit<StatusEvent, "createdAt"> & { applicationId: string; actorUserId: string };
 export type ListQuery = { limit: number; cursor?: string; status?: ApplicationStatus; termId?: string };
 export interface InternshipsTransaction {
@@ -140,8 +149,7 @@ export class InternshipsService {
     const { studentId: _studentId, ...visible } = app;
     return { ...visible, plannedDates: { startDate: app.plannedStartDate, endDate: app.plannedEndDate }, studentSummary: profile ? { fullName: profile.fullName, studentNumber: profile.studentNumber } : null,
       workflowSteps, deadlineSummary, ...evidence,
-      canSubmit: ["TASLAK", "DUZELTME_ISTENDI"].includes(app.status) && evidence.documentsReady && !evidence.blocksSubmission &&
-        !!app.company?.name?.trim() && !!app.plannedStartDate && !!app.plannedEndDate };
+      canSubmit: canSubmitApplication(app, evidence) };
   }
   async update(tx: InternshipsTransaction, actor: ActorContext, id: string, input: UpdateApplication) {
     const app = await owned(tx, actor, id, true);
@@ -176,7 +184,8 @@ export class InternshipsService {
     if (!await tx.updateApplication(next, app.version)) version(0, app.version);
     await record(tx, actor, next, transitionId, app.status, studentNote);
     await tx.audit(actor, "application.submitted", next, requestId);
-    return { id, status, version: next.version, analysisJobs: [], aiWarningsCount: evidence.aiWarningsCount,
+    const analysisJobs = this.evidence.analysisJobs ? await this.evidence.analysisJobs(id) : [];
+    return { id, status, version: next.version, analysisJobs, aiWarningsCount: evidence.aiWarningsCount,
       uncertainCount: evidence.uncertainCount, technicalErrorCount: evidence.technicalErrorCount, submittedAt: time };
   }
   async cancel(tx: InternshipsTransaction, actor: ActorContext, id: string, expected: number, reason: string | undefined, requestId: string) {

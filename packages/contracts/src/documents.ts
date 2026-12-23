@@ -38,8 +38,29 @@ export const DocumentVersionsResponseSchema = Type.Object({ documentId: Uuid, ap
 export const UploadDocumentResponseSchema = Type.Object({ documentId: Uuid, versionId: Uuid, versionNumber: Type.Integer({ minimum: 1 }), isCurrent: Type.Literal(true), scanStatus: Type.Literal("clean"), analysisRunId: Uuid, analysisJobId: Type.Optional(Type.String()), analysisStatus: Type.Union([Type.Literal("queued"), Type.Literal("failed")]), reused: Type.Boolean() }, { additionalProperties: false });
 export const DocumentPreviewResponseSchema = Type.Object({ versionId: Uuid, applicationDocumentType: Type.String(), contentKind: Type.Union([Type.Literal("docx"), Type.Literal("xlsx"), Type.Literal("pdf"), Type.Literal("image")]), safeContent: SafePreviewContentSchema }, { additionalProperties: false });
 export const AnalysisJobResponseSchema = Type.Object({ jobId: Type.Union([Type.String(), Type.Null()]), analysisRunId: Uuid, runNumber: Type.Integer({ minimum: 1 }), documentVersionId: Uuid, isCurrentVersion: Type.Boolean(), isLatestForVersion: Type.Boolean(), status: Type.Union([Type.Literal("queued"), Type.Literal("running"), Type.Literal("completed"), Type.Literal("failed"), Type.Literal("cancelled")]), ruleSetVersionId: Uuid, policyVersionId: Uuid, analysisProfileVersion: Type.Integer({ minimum: 1 }), triggerKind: Type.String(), requiresHumanReview: Type.Boolean(), errorSummary: Type.Optional(Type.String()), aiExecution: AiExecutionSchema, startedAt: Type.Optional(Type.String()), completedAt: Type.Optional(Type.String()) }, { additionalProperties: false });
-export const FindingsResponseSchema = Type.Object({ documentVersionId: Uuid, isCurrentVersion: Type.Boolean(), analysisRunId: Type.Optional(Uuid), ruleSetVersionId: Type.Optional(Uuid), items: Type.Array(Type.Object({ findingId: Uuid, finding: FindingSchema, requiresHumanReview: Type.Boolean() }, { additionalProperties: false })) }, { additionalProperties: false });
-export const ApplicationFindingsResponseSchema = Type.Object({ items: Type.Array(Type.Object({ documentId: Uuid, applicationDocumentType: Type.String(), currentVersionId: Type.Union([Uuid, Type.Null()]), findings: FindingsResponseSchema }, { additionalProperties: false })) }, { additionalProperties: false });
+export const DocumentFindingItemSchema = Type.Object({
+  findingId: Uuid, ruleId: Type.String(), ruleSetVersionId: Uuid, status: ResultStatusSchema,
+  sourceType: Type.Union([Type.Literal("deterministic_rule"), Type.Literal("ai"), Type.Literal("system")]),
+  blocksSubmission: Type.Boolean(), requiresHumanReview: Type.Boolean(), expectedValue: Type.Optional(Type.String()),
+  observedValue: Type.Optional(Type.String()), summary: Type.String(), recommendedAction: Type.String(), location: PreviewLocation,
+  aiExecution: Type.Optional(AiExecutionSchema),
+}, { additionalProperties: false });
+export const FindingsResponseSchema = Type.Object({ documentVersionId: Uuid, isCurrentVersion: Type.Boolean(), analysisRunId: Type.Optional(Uuid), ruleSetVersionId: Uuid, items: Type.Array(DocumentFindingItemSchema) }, { additionalProperties: false });
+const ApplicationFindingSchema = Type.Object({
+  documentId: Uuid, documentVersionId: Uuid, findingId: Uuid, ruleId: Type.String(), ruleSetVersionId: Uuid,
+  status: ResultStatusSchema, sourceType: Type.Union([Type.Literal("deterministic_rule"), Type.Literal("ai"), Type.Literal("system")]),
+  blocksSubmission: Type.Boolean(), requiresHumanReview: Type.Boolean(), expectedValue: Type.Optional(Type.String()),
+  observedValue: Type.Optional(Type.String()), summary: Type.String(), recommendedAction: Type.String(), location: PreviewLocation,
+  aiExecution: Type.Optional(AiExecutionSchema),
+}, { additionalProperties: false });
+const ApplicationAnalysisDocumentSchema = Type.Object({ documentId: Uuid, documentVersionId: Uuid,
+  latestAnalysisRunId: Type.Optional(Uuid), activeJobId: Type.Optional(Type.String()),
+  analysisStatus: Type.Optional(Type.Union([Type.Literal("queued"), Type.Literal("running"), Type.Literal("completed"), Type.Literal("failed"), Type.Literal("cancelled")])) }, { additionalProperties: false });
+export const ApplicationFindingsResponseSchema = Type.Object({ applicationId: Uuid, ruleSetVersionId: Uuid, policyVersionId: Uuid,
+  allDocumentsAnalyzed: Type.Boolean(), documents: Type.Array(ApplicationAnalysisDocumentSchema), canSubmit: Type.Boolean(),
+  blockingIssues: Type.Array(ApplicationFindingSchema), aiWarnings: Type.Array(ApplicationFindingSchema),
+  uncertainItems: Type.Array(ApplicationFindingSchema), technicalErrors: Type.Array(ApplicationFindingSchema),
+  aiExecutionSummary: Type.Array(AiExecutionSchema) }, { additionalProperties: false });
 export const AnalysisJobStartBodySchema = Type.Object({ forceRerun: Type.Optional(Type.Boolean()), reason: Type.Optional(Type.Union([Type.Literal("retry_after_error"), Type.Literal("model_profile_change")])) }, { additionalProperties: false });
 export const AnalysisJobStartResponseSchema = Type.Object({ jobId: Type.Union([Type.String(), Type.Null()]), analysisRunId: Uuid, runNumber: Type.Integer({ minimum: 1 }), documentVersionId: Uuid, status: Type.Union([Type.Literal("queued"), Type.Literal("running"), Type.Literal("failed")]), ruleSetVersionId: Uuid, analysisProfileVersion: Type.Integer({ minimum: 1 }), triggerKind: Type.String(), reused: Type.Boolean(), aiExecution: AiExecutionSchema }, { additionalProperties: false });
 

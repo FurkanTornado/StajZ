@@ -646,7 +646,7 @@ export class PostgresKnowledgeRepository {
   }
 
   private async createDocumentOrVersion(input: {
-    storageObjectId?: string;
+    storageObject?: { id: string; bucket: string; key: string; checksum: string; byteSize: number };
     knowledgeDocId?: string;
     institutionId?: string;
     departmentId: string | null;
@@ -662,6 +662,10 @@ export class PostgresKnowledgeRepository {
   }) {
     try {
       return await this.db.transaction(async (tx) => {
+        if (input.storageObject !== undefined) {
+          await tx.execute(sql`INSERT INTO storage_objects(id,bucket,storage_key,checksum,byte_size)
+            VALUES(${input.storageObject.id}::uuid,${input.storageObject.bucket},${input.storageObject.key},${input.storageObject.checksum},${input.storageObject.byteSize})`);
+        }
         let docId: string;
         let auditDepartmentId = input.departmentId;
         let nextVersion = 1;
@@ -707,8 +711,8 @@ export class PostgresKnowledgeRepository {
           isInstitutionVerified: false,
           revision: 1,
         });
-        if (input.storageObjectId !== undefined) {
-          await tx.execute(sql`UPDATE knowledge_versions SET storage_object_id=${input.storageObjectId}::uuid WHERE id=${versionId}::uuid`);
+        if (input.storageObject !== undefined) {
+          await tx.execute(sql`UPDATE knowledge_versions SET storage_object_id=${input.storageObject.id}::uuid WHERE id=${versionId}::uuid`);
         }
 
         await tx.insert(sharedSchema.knowledgeChunks).values(

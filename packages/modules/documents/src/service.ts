@@ -20,7 +20,7 @@ export interface DocumentTransaction {
   document(documentId: string): Promise<DocumentRecord | null>;
   version(versionId: string): Promise<DocumentVersionRecord | null>;
   versionHistory(documentId: string): Promise<any | null>;
-  findings(versionId: string): Promise<unknown>;
+  findings(versionId: string, filter?: { status?: string; sourceType?: string }): Promise<unknown>;
   analysisRun(runId: string): Promise<any | null>;
   startAnalysis(versionId: string, forceRerun: boolean, reason?: string): Promise<any>;
   markAnalysisQueued(runId: string, jobId: string): Promise<void>;
@@ -34,8 +34,9 @@ export interface DocumentRepository {
   readinessMany(applicationIds: readonly string[]): Promise<Map<string, any>>;
   markAnalysisQueued(runId: string, jobId: string): Promise<void>;
   markAnalysisFailed(runId: string, message: string): Promise<void>;
+  failAnalysis(runId: string, message: string, retry?: boolean): Promise<void>;
   analysisByJobId(jobId: string): Promise<any | null>;
-  findingsForApplication(applicationId: string): Promise<unknown[]>;
+  findingsForApplication(applicationId: string): Promise<unknown | null>;
 }
 export type AnalysisEnqueuePort = { enqueue(runId: string): Promise<string> };
 
@@ -117,16 +118,22 @@ export class DocumentsService {
     if (!version || !canRead(actor, version)) throw new DocumentFailure(404, "NOT_FOUND", "Kayıt bulunamadı.");
     return version;
   }
-  async findings(actor: DocumentActor, versionId: string) {
+  async findings(actor: DocumentActor, versionId: string, filter: { status?: string; sourceType?: string } = {}) {
     const version = await this.readableVersion(actor, versionId);
-    return this.repository.transaction((tx) => tx.findings(versionId));
+    return this.repository.transaction((tx) => tx.findings(versionId, filter));
   }
-  async startAnalysis(actor: DocumentActor, versionId: string, forceRerun: boolean, reason?: string) {
-    const version = await this.readableVersion(actor, versionId);
-    if (actor.roles.includes("student") && actor.userId !== version.studentId) throw new DocumentFailure(404, "NOT_FOUND", "Kayıt bulunamadı.");
-    if (actor.roles.includes("student") && version.status !== "TASLAK" && version.status !== "DUZELTME_ISTENDI") throw new DocumentFailure(409, "APPLICATION_FINALIZED", "Gönderilmiş veya tamamlanmış başvuruda analiz başlatılamaz.");
-    if (actor.roles.includes("commission") && !actor.assignedDepartmentIds.includes(version.departmentId)) throw new DocumentFailure(404, "NOT_FOUND", "Kayıt bulunamadı.");
+  async startAnalysis(tx: DocumentTransaction, actor: DocumentActor, versionId: string, forceRerun: boolean, reason?: string) {
+    const version = await tx.version(versionId);
+    if (!version) throw new DocumentFailure(404, "NOT_FOUND", "Kayıt bulunamadı.");
+    const application = await tx.application(version.applicationId, true);
+    if (!application || !canRead(actor, application)) throw new DocumentFailure(404, "NOT_FOUND", "Kayıt bulunamadı.");
+    if (["ONAYLANDI", "REDDEDILDI", "IPTAL_EDILDI"].includes(application.status)) {
+      throw new DocumentFailure(409, "APPLICATION_FINALIZED", "Karara bağlanmış başvuruda analiz başlatılamaz.");
+    }
+    if (actor.roles.includes("student") && application.status !== "TASLAK" && application.status !== "DUZELTME_ISTENDI") {
+      throw new DocumentFailure(409, "APPLICATION_NOT_EDITABLE", "Bu başvuru durumunda öğrenci analizi başlatamaz.");
+    }
     if (forceRerun && reason !== "retry_after_error" && reason !== "model_profile_change") throw new DocumentFailure(422, "INVALID_INPUT", "Yeniden analiz nedeni geçersiz.");
-    return await this.repository.transaction(tx => tx.startAnalysis(versionId, forceRerun, reason));
+    return await tx.startAnalysis(versionId, forceRerun, reason);
   }
 }

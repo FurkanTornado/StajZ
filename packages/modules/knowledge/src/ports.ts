@@ -139,7 +139,7 @@ export type KnowledgePort = {
     cursorCreatedAt?: string;
   }): Promise<{ items: AdminKnowledgeDocument[]; hasMore: boolean }>;
   createDocumentOrVersion(input: {
-    storageObjectId?: string;
+    storageObject?: { id: string; bucket: string; key: string; checksum: string; byteSize: number };
     knowledgeDocId?: string;
     institutionId?: string;
     departmentId: string | null;

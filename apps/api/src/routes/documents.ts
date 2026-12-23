@@ -5,6 +5,7 @@ import { AnalysisJobResponseSchema, AnalysisJobStartBodySchema, AnalysisJobStart
   ApplicationDocumentsResponseSchema, ApplicationFindingsResponseSchema, DocumentPreviewResponseSchema, DocumentVersionsResponseSchema,
   FindingsResponseSchema, UploadDocumentResponseSchema } from "@stajz/contracts";
 import { DocumentFailure, DocumentsService } from "@stajz/documents";
+import { canSubmitApplication } from "@stajz/internships";
 import { PostgresDocumentsRepository, type createDatabase } from "@stajz/postgres";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { ActorContext } from "@stajz/identity";
@@ -19,6 +20,10 @@ const UuidParams = Type.Object({ applicationId: Type.String({ format: "uuid" }) 
 const DocumentParams = Type.Object({ documentId: Type.String({ format: "uuid" }) }, { additionalProperties: false });
 const VersionParams = Type.Object({ versionId: Type.String({ format: "uuid" }) }, { additionalProperties: false });
 const JobParams = Type.Object({ jobId: Type.String({ minLength: 1, maxLength: 200 }) }, { additionalProperties: false });
+const FindingsQuery = Type.Object({
+  status: Type.Optional(Type.Union([Type.Literal("pass"), Type.Literal("issue"), Type.Literal("uncertain"), Type.Literal("not_applicable"), Type.Literal("technical_error")])),
+  sourceType: Type.Optional(Type.Union([Type.Literal("deterministic_rule"), Type.Literal("ai"), Type.Literal("system")])),
+}, { additionalProperties: false });
 
 function actorFromSession(actor: ActorContext) {
   return { userId: actor.userId, roles: actor.roles, assignedDepartmentIds: actor.assignedDepartmentIds };
@@ -134,13 +139,12 @@ export function createDocumentRoutes(database: ReturnType<typeof createDatabase>
       try {
         const session = await context.authenticateMutation(request);
         const actor = actorFromSession(session.actor);
-        await documents.readableVersion(actor, request.params.versionId);
         if (!dependencies.queue) throw new DocumentFailure(503, "ANALYSIS_QUEUE_UNAVAILABLE", "Belge analizi kuyruğu kullanılamıyor.");
         const key = idempotencyKey(request.headers["idempotency-key"]);
         const body = request.body ?? {};
         const result = await repository.transaction(tx => withIdempotency({ client: tx.client }, { userId: actor.userId, endpoint: `analysis.${request.params.versionId}.start`, key }, body,
           async () => {
-            const run = await tx.startAnalysis(request.params.versionId, body.forceRerun ?? false, body.reason);
+            const run = await documents.startAnalysis(tx, actor, request.params.versionId, body.forceRerun ?? false, body.reason);
             return { status: 202, body: { jobId: run.backgroundJobId ?? null, analysisRunId: run.id, runNumber: run.runNumber, documentVersionId: run.documentVersionId, status: run.status, ruleSetVersionId: run.ruleSetVersionId, analysisProfileVersion: run.analysisProfileVersion, triggerKind: run.triggerKind, reused: run.reused, aiExecution: run.aiExecution } };
           }, context.now()));
         let response = result.body as any;
@@ -171,11 +175,11 @@ export function createDocumentRoutes(database: ReturnType<typeof createDatabase>
       } catch (error) { return sendDocumentError(error, reply, request); }
     });
 
-    app.get<{ Params: { versionId: string } }>("/api/v1/document-versions/:versionId/findings", {
-      schema: { params: VersionParams, response: { 200: FindingsResponseSchema, 401: ApiErrorResponseSchema, 403: ApiErrorResponseSchema, 404: ApiErrorResponseSchema } },
+    app.get<{ Params: { versionId: string }; Querystring: { status?: string; sourceType?: string } }>("/api/v1/document-versions/:versionId/findings", {
+      schema: { params: VersionParams, querystring: FindingsQuery, response: { 200: FindingsResponseSchema, 401: ApiErrorResponseSchema, 403: ApiErrorResponseSchema, 404: ApiErrorResponseSchema } },
     }, async (request, reply) => {
       reply.header("cache-control", "no-store");
-      try { const session = await context.authenticate(request); const result = await documents.findings(actorFromSession(session.actor), request.params.versionId); if (!result) throw new DocumentFailure(404,"NOT_FOUND","Kayıt bulunamadı."); return result; }
+      try { const session = await context.authenticate(request); const result = await documents.findings(actorFromSession(session.actor), request.params.versionId, request.query); if (!result) throw new DocumentFailure(404,"NOT_FOUND","Kayıt bulunamadı."); return result; }
       catch (error) { return sendDocumentError(error, reply, request); }
     });
 
@@ -186,7 +190,19 @@ export function createDocumentRoutes(database: ReturnType<typeof createDatabase>
       try {
         const session = await context.authenticate(request);
         await documents.listApplicationDocuments(actorFromSession(session.actor), request.params.applicationId);
-        return { items: await repository.findingsForApplication(request.params.applicationId) };
+        const snapshot = await repository.findingsForApplication(request.params.applicationId);
+        if (!snapshot) throw new DocumentFailure(404,"NOT_FOUND","Kayıt bulunamadı.");
+        const readiness = await repository.readiness(request.params.applicationId);
+        const blockingIssues = snapshot.findings.filter((item: any) => item.blocksSubmission);
+        const aiWarnings = snapshot.findings.filter((item: any) => item.sourceType === "ai" && item.status === "issue");
+        const uncertainItems = snapshot.findings.filter((item: any) => item.status === "uncertain");
+        const technicalErrors = snapshot.findings.filter((item: any) => item.status === "technical_error");
+        return { applicationId: request.params.applicationId, ruleSetVersionId: snapshot.application.ruleSetVersionId,
+          policyVersionId: snapshot.application.policyVersionId,
+          allDocumentsAnalyzed: snapshot.allDocumentsAnalyzed,
+          documents: snapshot.documents,
+          canSubmit: canSubmitApplication(snapshot.application, readiness), blockingIssues, aiWarnings, uncertainItems, technicalErrors,
+          aiExecutionSummary: snapshot.aiExecutionSummary };
       } catch (error) { return sendDocumentError(error, reply, request); }
     });
   };
