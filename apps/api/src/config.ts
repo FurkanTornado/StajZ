@@ -8,6 +8,9 @@ export type ApiConfig = {
   sessionCookieSecure: boolean;
   sessionTtlSeconds: number;
   logLevel: "silent" | "fatal" | "error" | "warn" | "info";
+  documentScanMode?: "mock" | "disabled";
+  documentStorageDriver?: "local" | "s3";
+  documentStorageDirectory?: string;
 };
 
 function positiveInteger(value: string | undefined, fallback: number, key: string): number {
@@ -37,6 +40,12 @@ export function readApiConfig(environment: NodeJS.ProcessEnv = process.env): Api
   const sessionTtlSeconds = positiveInteger(environment.SESSION_TTL_SECONDS, 28_800, "SESSION_TTL_SECONDS");
   const logLevel = environment.LOG_LEVEL ?? "info";
   if (!["silent", "fatal", "error", "warn", "info"].includes(logLevel)) throw new Error("LOG_LEVEL geçersiz.");
+  const documentScanMode = environment.DOCUMENT_SCAN_MODE ?? "disabled";
+  if (documentScanMode !== "mock" && documentScanMode !== "disabled") throw new Error("DOCUMENT_SCAN_MODE geçersiz.");
+  if (nodeEnv === "production" && documentScanMode === "mock") throw new Error("Production ortamında mock dosya taraması açılamaz.");
+  const documentStorageDriver = environment.DOCUMENT_STORAGE_DRIVER ?? "local";
+  if (documentStorageDriver !== "local" && documentStorageDriver !== "s3") throw new Error("DOCUMENT_STORAGE_DRIVER geçersiz.");
+  if (documentStorageDriver === "s3" && !environment.DOCUMENT_S3_BUCKET) throw new Error("DOCUMENT_S3_BUCKET zorunludur.");
 
   return {
     nodeEnv,
@@ -48,5 +57,8 @@ export function readApiConfig(environment: NodeJS.ProcessEnv = process.env): Api
     sessionCookieSecure,
     sessionTtlSeconds,
     logLevel: logLevel as ApiConfig["logLevel"],
+    documentScanMode,
+    documentStorageDriver,
+    documentStorageDirectory: environment.DOCUMENT_STORAGE_DIR ?? ".local-storage",
   };
 }

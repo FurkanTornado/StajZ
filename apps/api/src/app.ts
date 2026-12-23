@@ -1,4 +1,5 @@
 import cookie from "@fastify/cookie";
+import multipart from "@fastify/multipart";
 import { ApiErrorResponseSchema, CsrfTokenResponseSchema, ScenarioAccountListSchema, SessionResponseSchema, type InternalError } from "@stajz/contracts";
 import type { IdentityProviderPort, IdentityRepository } from "@stajz/identity";
 import Fastify, { LogController } from "fastify";
@@ -49,6 +50,7 @@ export function buildApiApp(dependencies: ApiDependencies) {
   });
 
   void app.register(cookie);
+  void app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 10, parts: 12 } });
 
   app.addHook("onRequest", async (request, reply) => {
     reply.header("x-request-id", request.id);

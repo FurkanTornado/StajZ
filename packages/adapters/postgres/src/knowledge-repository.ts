@@ -52,10 +52,22 @@ function pgErrorCode(error: unknown): string | undefined {
   return typeof cause?.code === "string" ? cause.code : undefined;
 }
 
+function pgErrorConstraint(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) return undefined;
+  const direct = (error as { constraint?: unknown }).constraint;
+  if (typeof direct === "string") return direct;
+  const cause = (error as { cause?: unknown }).cause;
+  return typeof cause === "object" && cause !== null && typeof (cause as { constraint?: unknown }).constraint === "string"
+    ? (cause as { constraint: string }).constraint
+    : undefined;
+}
+
 function mapPgError(error: unknown, conflictMessage = "Eşzamanlı güncelleme çakışması oluştu."): never {
   if (error instanceof KnowledgeFailure) throw error;
   const code = pgErrorCode(error);
   if (code === "23505") {
+    const constraint = pgErrorConstraint(error) ?? "";
+    if (constraint.includes("student_profiles") && constraint.includes("student_number")) throw conflict("Bu bölümde öğrenci numarası zaten kullanılıyor.", "STUDENT_NUMBER_CONFLICT");
     throw conflict(conflictMessage, "CONFLICT");
   }
   if (code === "40001" || code === "40P01") {
@@ -634,6 +646,7 @@ export class PostgresKnowledgeRepository {
   }
 
   private async createDocumentOrVersion(input: {
+    storageObject?: { id: string; bucket: string; key: string; checksum: string; byteSize: number };
     knowledgeDocId?: string;
     institutionId?: string;
     departmentId: string | null;
@@ -649,6 +662,10 @@ export class PostgresKnowledgeRepository {
   }) {
     try {
       return await this.db.transaction(async (tx) => {
+        if (input.storageObject !== undefined) {
+          await tx.execute(sql`INSERT INTO storage_objects(id,bucket,storage_key,checksum,byte_size)
+            VALUES(${input.storageObject.id}::uuid,${input.storageObject.bucket},${input.storageObject.key},${input.storageObject.checksum},${input.storageObject.byteSize})`);
+        }
         let docId: string;
         let auditDepartmentId = input.departmentId;
         let nextVersion = 1;
@@ -694,6 +711,9 @@ export class PostgresKnowledgeRepository {
           isInstitutionVerified: false,
           revision: 1,
         });
+        if (input.storageObject !== undefined) {
+          await tx.execute(sql`UPDATE knowledge_versions SET storage_object_id=${input.storageObject.id}::uuid WHERE id=${versionId}::uuid`);
+        }
 
         await tx.insert(sharedSchema.knowledgeChunks).values(
           input.sections.map((section, index) => ({
@@ -1312,6 +1332,7 @@ export class PostgresKnowledgeRepository {
   }
 
   private async createDraftRuleProfile(input: {
+    baseRuleSetVersionId?: string;
     policyVersionId: string;
     departmentId: string;
     termId: string;
@@ -1354,6 +1375,15 @@ export class PostgresKnowledgeRepository {
           .returning();
 
         if (created === undefined) throw new Error("Kural profili oluşturulamadı.");
+
+        if (input.baseRuleSetVersionId !== undefined) {
+          await tx.execute(sql`
+            INSERT INTO rule_set_document_types(rule_set_version_id, application_document_type, required, accepted_formats)
+            SELECT ${id}::uuid, application_document_type, required, accepted_formats
+            FROM rule_set_document_types
+            WHERE rule_set_version_id = ${input.baseRuleSetVersionId}::uuid
+          `);
+        }
 
         if (input.calendarRules.length > 0) {
           await tx.insert(sharedSchema.calendarRules).values(
@@ -1586,6 +1616,8 @@ export class PostgresKnowledgeRepository {
   private async createSyntheticUser(input: {
     displayName: string;
     accountHandle: string;
+    studentNumber?: string;
+    contactEmail?: string;
     assignments: AdminUserAssignment[];
     audit: AuditRecordInput;
   }): Promise<AdminUser> {
@@ -1613,6 +1645,13 @@ export class PostgresKnowledgeRepository {
             departmentId: assignment.departmentId,
           })),
         );
+
+        const studentAssignment = input.assignments.find((assignment) => assignment.role === "student");
+        if (studentAssignment) {
+          if (!input.studentNumber || !input.contactEmail || !studentAssignment.departmentId) throw new Error("Öğrenci profili alanları eksik.");
+          await tx.execute(sql`INSERT INTO student_profiles(user_id,department_id,student_number,contact_email,phone,version)
+            VALUES(${userId}::uuid,${studentAssignment.departmentId}::uuid,${input.studentNumber},${input.contactEmail},NULL,1)`);
+        }
 
         await insertAudit(tx, { ...input.audit, targetId: userId });
 

@@ -139,6 +139,7 @@ export type KnowledgePort = {
     cursorCreatedAt?: string;
   }): Promise<{ items: AdminKnowledgeDocument[]; hasMore: boolean }>;
   createDocumentOrVersion(input: {
+    storageObject?: { id: string; bucket: string; key: string; checksum: string; byteSize: number };
     knowledgeDocId?: string;
     institutionId?: string;
     departmentId: string | null;
@@ -244,6 +245,7 @@ export type RuleProfilePort = {
   }): Promise<RuleProfile[]>;
   findRuleProfileById(ruleSetVersionId: string): Promise<RuleProfile | null>;
   createDraftRuleProfile(input: {
+    baseRuleSetVersionId?: string;
     policyVersionId: string;
     departmentId: string;
     termId: string;
@@ -283,6 +285,8 @@ export type AdminUserPort = {
   createSyntheticUser(input: {
     displayName: string;
     accountHandle: string;
+    studentNumber?: string;
+    contactEmail?: string;
     assignments: AdminUserAssignment[];
     audit: AuditRecordInput;
   }): Promise<AdminUser>;

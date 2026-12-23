@@ -11,6 +11,7 @@
     "test:e2e": "pnpm --filter @stajz/tests exec playwright test -c playwright.config.ts",
     "build:web": "pnpm --filter @stajz/web build",
     "dev:api": "pnpm --filter @stajz/api dev",
+    "dev:worker": "pnpm --filter @stajz/worker dev",
     "dev:web": "pnpm --filter @stajz/web dev",
     "db:migrate": "pnpm --filter @stajz/postgres db:migrate",
     "db:seed": "pnpm --filter @stajz/postgres db:seed"

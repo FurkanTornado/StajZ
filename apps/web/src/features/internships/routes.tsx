@@ -6,6 +6,10 @@ type Summary = Pick<Application, "id" | "status" | "termId" | "departmentId" | "
   companyName: string | null; blockingIssuesCount: number; aiWarningsCount: number;
 };
 type Detail = Application & { deadlineSummary: DeadlineSummary; canSubmit: boolean; documentsSummary: unknown[] };
+type UploadedVersion = { versionId: string; versionNumber: number; fileNameSafe: string; mimeType: string; byteSize: number; scanStatus: string; isCurrent: boolean; analysisStatus?: string; activeJobId?: string; createdAt: string };
+type ApplicationDocument = { documentId: string; applicationDocumentType: string; currentVersionId: string | null; versions: UploadedVersion[] };
+type DocumentTypePolicy = { applicationDocumentType: string; required: boolean; acceptedFormats: Array<"pdf" | "jpeg" | "png" | "docx" | "xlsx"> };
+type ApplicationDocuments = { items: ApplicationDocument[]; documentTypes: DocumentTypePolicy[] };
 class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
@@ -145,7 +149,7 @@ function Home({ navigate, user }: PageContext) {
     <div className="grid gap-8 md:grid-cols-[1.4fr_1fr]">
       <section>
         <h2 className="text-2xl font-semibold">Belgelerin</h2>
-        <p className="mt-3 text-muted-foreground">Belge yükleme henüz açık değil. Başvuru bilgilerini hazırlayabilirsin.</p>
+        <p className="mt-3 text-muted-foreground">Belgelerini ilgili başvurunun ayrıntı ekranından yükleyebilir ve analiz durumunu izleyebilirsin.</p>
         <h2 className="mt-8 text-xl font-semibold">Başvuruların</h2>
         {apps.data.items.length === 0 ? <p className="mt-3 text-muted-foreground">Henüz başvurun yok.</p> :
           <ul className="mt-3 divide-y divide-border">{[...apps.data.items, ...extra].map(a => <li key={a.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
@@ -162,7 +166,7 @@ function Home({ navigate, user }: PageContext) {
           <p className="mt-2 text-2xl font-semibold">{deadline?.isPublished && deadline.dueDate ? dateLabel(deadline.dueDate)  : "Henüz yayımlanmadı"}</p>
         </div>
         <div><h2 className="text-xl font-semibold">Sırada ne var?</h2>
-          <p className="mt-2 text-muted-foreground">{!latest ? "Önce başvuru bilgilerini gir." : editable(latest.status) ? "Bilgilerini kontrol et. Belgeler açıldığında yükleyebilirsin." : "Başvurunun durumunu ayrıntılardan izle."}</p>
+          <p className="mt-2 text-muted-foreground">{!latest ? "Önce başvuru bilgilerini gir." : editable(latest.status) ? "Bilgilerini kontrol et ve zorunlu belgeleri başvuru ayrıntısına yükle." : "Başvurunun durumunu ayrıntılardan izle."}</p>
         </div>
       </section>
     </div>
@@ -317,10 +321,26 @@ function ApplicationForm({ csrfToken, navigate, params }: PageContext) {
 function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
   const id = params.applicationId ?? "";
   const load = useLoad<Detail>("/applications/" + id);
+  const documentLoad = useLoad<ApplicationDocuments>("/applications/" + id + "/documents");
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [uploadError, setUploadError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [selectedType, setSelectedType] = useState("");
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const key = useOperationKey();
+  useEffect(() => {
+    const first = documentLoad.data?.documentTypes[0]?.applicationDocumentType;
+    if (first && !documentLoad.data?.documentTypes.some(type => type.applicationDocumentType === selectedType)) setSelectedType(first);
+  }, [documentLoad.data, selectedType]);
+  const hasActiveAnalysis = documentLoad.data?.items.some(document => document.versions.some(version => version.analysisStatus === "queued" || version.analysisStatus === "running")) ?? false;
+  useEffect(() => {
+    if (!hasActiveAnalysis) return;
+    const timer = window.setInterval(() => { documentLoad.reload(); load.reload(); }, 1600);
+    return () => window.clearInterval(timer);
+  }, [hasActiveAnalysis]);
   async function action(kind: "cancel" | "submit") {
     if (!load.data) return;
     setBusy(true); setError(null);
@@ -329,6 +349,30 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
       await request("/applications/" + id + "/" + kind, { method: "POST", headers: mutationHeaders(csrfToken, key(kind + body)), body });
       setConfirm(false); load.reload();
     } catch (cause) { setError(cause); } finally { setBusy(false); }
+  }
+  async function uploadDocument(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedFile || !documentLoad.data || !selectedType) return;
+    setUploadBusy(true); setUploadError(null);
+    const existing = documentLoad.data.items.find(document => document.applicationDocumentType === selectedType);
+    const form = new FormData();
+    form.append("applicationDocumentType", selectedType);
+    if (existing) form.append("documentId", existing.documentId);
+    form.append("file", selectedFile);
+    const operation = JSON.stringify({ type: selectedType, documentId: existing?.documentId ?? null, name: selectedFile.name, size: selectedFile.size, modified: selectedFile.lastModified });
+    try {
+      const response = await fetch("/api/v1/applications/" + id + "/documents", { method: "POST", credentials: "include", cache: "no-store",
+        headers: { "x-csrf-token": csrfToken ?? "", "idempotency-key": key(operation) }, body: form });
+      if (!response.ok) {
+        let message = "Dosya yüklenemedi."; let code: string | undefined;
+        try { const payload = await response.json() as { error?: { message?: string; code?: string } }; message = payload.error?.message ?? message; code = payload.error?.code; } catch { /* Yanıt okunamadı. */ }
+        throw new ApiError(response.status, message, code);
+      }
+      setSelectedFile(null);
+      if (fileInput.current) fileInput.current.value = "";
+      documentLoad.reload(); load.reload();
+    } catch (cause) { setUploadError(cause); }
+    finally { setUploadBusy(false); }
   }
   if (load.error) return <LoadError error={load.error} reload={load.reload} />;
   if (!load.data) return <Loading />;
@@ -342,10 +386,39 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
       <div><dt className="text-sm text-muted-foreground">Bitiş</dt><dd>{app.plannedEndDate ? dateLabel(app.plannedEndDate) : "Girilmedi"}</dd></div>
       <div><dt className="text-sm text-muted-foreground">Son teslim</dt><dd>{app.deadlineSummary.isPublished && app.deadlineSummary.dueDate ? dateLabel(app.deadlineSummary.dueDate) : "Henüz yayımlanmadı"}</dd></div>
     </dl>
+    <section className="space-y-4" aria-labelledby="documents-heading">
+      <div><h2 id="documents-heading" className="text-xl font-semibold">Başvuru belgeleri</h2><p className="mt-1 text-sm text-muted-foreground">Sürüm geçmişi korunur. Yeni yükleme önceki dosyanın üzerine yazmaz.</p></div>
+      {documentLoad.error ? <Notice error={documentLoad.error}><button type="button" className={secondary + " mt-3"} onClick={documentLoad.reload}>Belgeleri yeniden yükle</button></Notice> : !documentLoad.data ? <Loading /> : <>
+        {editable(app.status) && documentLoad.data.documentTypes.length > 0 && <form className="space-y-3 rounded-xl border border-border p-4" onSubmit={event => { void uploadDocument(event); }}>
+          <h3 className="font-semibold">{documentLoad.data.items.some(document => document.applicationDocumentType === selectedType) ? "Yeni sürüm yükle" : "Belge yükle"}</h3>
+          <Field label="Belge türü"><select className={inputClass} value={selectedType} onChange={event => setSelectedType(event.target.value)}>
+            {documentLoad.data.documentTypes.map(type => <option key={type.applicationDocumentType} value={type.applicationDocumentType}>{type.applicationDocumentType}{type.required ? " · Zorunlu" : " · İsteğe bağlı"}</option>)}
+          </select></Field>
+          <Field label="Dosya"><input ref={fileInput} className={inputClass} type="file" required onChange={event => { setSelectedFile(event.target.files?.[0] ?? null); setUploadError(null); }}
+            accept={documentLoad.data.documentTypes.find(type => type.applicationDocumentType === selectedType)?.acceptedFormats.map(format => format === "jpeg" ? ".jpg,.jpeg" : "." + format).join(",")} /></Field>
+          {selectedFile && <p className="text-sm text-muted-foreground">Seçilen dosya: {selectedFile.name} · {(selectedFile.size / 1024).toFixed(0)} KB</p>}
+          {uploadError !== null && <Notice error={uploadError} />}
+          <button className={primary} disabled={uploadBusy || !selectedFile}>{uploadBusy ? "Yükleniyor…" : "Dosyayı yükle ve analiz başlat"}</button>
+        </form>}
+        {documentLoad.data.items.length === 0 ? <p className="rounded-lg bg-secondary p-4 text-sm">Henüz belge yüklenmedi.</p> : <div className="space-y-3">
+          {documentLoad.data.items.map(document => <article key={document.documentId} className="rounded-xl border border-border p-4">
+            <h3 className="font-semibold">{document.applicationDocumentType}</h3>
+            {document.versions.length === 0 ? <p className="mt-2 text-sm text-muted-foreground">Sürüm yok.</p> : <ol className="mt-3 space-y-3">
+              {document.versions.map(version => <li key={version.versionId} className="flex flex-col gap-2 border-t border-border pt-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0"><p className="break-words font-medium">Sürüm {version.versionNumber}{version.isCurrent ? " · Güncel" : ""}</p><p className="text-sm text-muted-foreground">{version.fileNameSafe} · {new Intl.DateTimeFormat("tr-TR", { dateStyle: "short", timeStyle: "short" }).format(new Date(version.createdAt))}</p>
+                  <p className="text-sm" role="status">Analiz: {version.analysisStatus === "queued" ? "Kuyrukta" : version.analysisStatus === "running" ? "İnceleniyor" : version.analysisStatus === "completed" ? "Tamamlandı" : version.analysisStatus === "failed" ? "Teknik hata" : version.analysisStatus === "cancelled" ? "Durduruldu" : "Başlatılmadı"}</p>
+                </div>
+                <a className={secondary} href={"/api/v1/document-versions/" + encodeURIComponent(version.versionId) + "/download"}>Dosyayı indir</a>
+              </li>)}
+            </ol>}
+          </article>)}
+        </div>}
+      </>}
+    </section>
     {error !== null && <Notice error={error}>{error instanceof ApiError && error.status === 409 &&
       <button className={secondary + " mt-3"} onClick={() => { setError(null); load.reload(); }}>Yeniden yükle</button>}</Notice>}
     {editable(app.status) && <>
-      <p className="text-muted-foreground">Belge yükleme henüz açık değil. Belgeler tamamlanınca başvurunu gönderebilirsin.</p>
+      <p className="text-muted-foreground">Zorunlu belgeleri yükle, analiz durumunu izle ve hazır olduğunda başvurunu gönder.</p>
       <div className="flex flex-wrap gap-3">
         <Link to={"/basvurular/" + id + "/duzenle"} navigate={navigate}>Bilgileri düzenle</Link>
         {app.canSubmit && <button className={primary} disabled={busy} onClick={() => { void action("submit"); }}>Gönder</button>}

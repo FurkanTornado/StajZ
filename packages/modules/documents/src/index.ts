@@ -53,3 +53,4 @@ export {
   type VerifyDocumentInput,
   type VerifyDocumentResult,
 } from "./pipeline.js";
+export { DocumentsService, DocumentFailure, type DocumentActor, type UploadDocumentInput, type DocumentRecord, type DocumentVersionRecord, type DocumentTypePolicy, type DocumentRepository, type DocumentTransaction, type AnalysisEnqueuePort } from "./service.js";

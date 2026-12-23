@@ -41,7 +41,17 @@ try {
   });
   const seedDirectory = fileURLToPath(new URL("../seeds/", import.meta.url));
   for (const seed of await readMigrationFiles(seedDirectory)) {
-    await pool.query(seed.sql);
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(seed.sql);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
     process.stdout.write(`${databaseName}: ${seed.name} hazırlandı.\n`);
   }
   process.stdout.write(`${databaseName}: sentetik hesaplar hazırlandı (5 hesap, 2 bölüm).\n`);

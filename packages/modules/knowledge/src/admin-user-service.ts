@@ -122,6 +122,12 @@ export class AdminUserService {
       input.departmentId,
     );
 
+    const studentNumber = input.studentNumber?.trim();
+    const contactEmail = input.contactEmail?.trim();
+    if (roles.includes("student") && (!studentNumber || !contactEmail)) {
+      throw unprocessable("Öğrenci hesabı için öğrenci numarası ve iletişim e-postası gereklidir.", "STUDENT_PROFILE_REQUIRED");
+    }
+
     if (referencedDepartmentIds.length > 0 && !(await this.ports.scopes.departmentsExist(referencedDepartmentIds))) {
       throw unprocessable("Seçilen bölümlerden en az biri bulunamadı.");
     }
@@ -129,6 +135,8 @@ export class AdminUserService {
     return await this.ports.adminUsers.createSyntheticUser({
       displayName,
       accountHandle,
+      ...(studentNumber ? { studentNumber } : {}),
+      ...(contactEmail ? { contactEmail } : {}),
       assignments,
       audit: {
         actorUserId: ctx.actor.userId,

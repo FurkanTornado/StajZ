@@ -294,6 +294,8 @@ export const CreateAdminUserBodySchema = Type.Object({
   roles: Type.Array(LocalRoleSchema, { minItems: 1 }),
   assignedDepartmentIds: Type.Array(UuidSchema),
   departmentId: Type.Optional(NullableUuidSchema),
+  studentNumber: Type.Optional(Type.String({ minLength: 1, maxLength: 80 })),
+  contactEmail: Type.Optional(Type.String({ minLength: 3, maxLength: 254, pattern: "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" })),
   isSynthetic: Type.Boolean(),
 }, { additionalProperties: false });
 export type CreateAdminUserBody = Static<typeof CreateAdminUserBodySchema>;

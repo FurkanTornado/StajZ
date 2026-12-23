@@ -4,6 +4,9 @@ import * as schema from "./schema.js";
 
 export function createDatabase(connectionString: string) {
   const pool = new Pool({ connectionString, max: 8, application_name: "stajz" });
+  pool.on("error", (error: NodeJS.ErrnoException) => {
+    console.error(JSON.stringify({ event: "postgres_pool_error", errorName: error.name || "Error", errorCode: error.code ?? "unknown" }));
+  });
   return { pool, db: drizzle(pool, { schema }) };
 }
 
