@@ -1,0 +1,761 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { MouseEvent } from "react";
+import { Button } from "@stajz/ui";
+import { classifyDocumentCheckError, IdempotencyKeyManager } from "./client.js";
+import { DocumentViewer } from "./DocumentViewer.js";
+import {
+  getLocationKey,
+  groupFindingsByLocation,
+  sortFindingsForDisplay,
+  summarizeFindings,
+  type FindingLocationGroup,
+} from "./findings-model.js";
+import { FindingsPanel } from "./FindingsPanel.js";
+import type {
+  AnalysisJobDetailResponse,
+  DocumentCheckClient,
+  DocumentCheckErrorKind,
+  DocumentFindingItem,
+  DocumentPreviewContentResponse,
+  DocumentVersionFindingsResponse,
+  DocumentVersionItem,
+  DocumentVersionsResponse,
+} from "./types.js";
+import {
+  isActiveAnalysisStatus,
+  loadVersionSnapshot,
+  startJobPoller,
+  VersionLoadGuard,
+} from "./version-loader.js";
+
+const DEFAULT_POLL_INTERVAL_MS = 2500;
+
+export interface DocumentCheckWorkspaceProps {
+  readonly documentId: string;
+  readonly client: DocumentCheckClient;
+  readonly csrfToken: string | null;
+  readonly pollIntervalMs?: number;
+  readonly backHref?: string;
+  readonly backLabel?: string;
+  readonly uploadNewVersionHref?: string;
+  readonly actionHintLabel?: string;
+  readonly onNavigate?: (path: string) => void;
+  readonly onVersionChange?: (versionId: string) => void;
+}
+
+function usePrefersReducedMotion(): boolean {
+  const [reduced, setReduced] = useState(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  });
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setReduced(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  return reduced;
+}
+
+function formatDateTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat("tr-TR", {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  }).format(date);
+}
+
+function pickInitialVersionId(data: DocumentVersionsResponse): string | null {
+  if (data.currentVersionId !== null) {
+    const match = data.items.find((item) => item.versionId === data.currentVersionId);
+    if (match !== undefined) return match.versionId;
+  }
+  const current = data.items.find((item) => item.isCurrent);
+  if (current !== undefined) return current.versionId;
+  const sorted = [...data.items].sort((a, b) => b.versionNumber - a.versionNumber);
+  return sorted[0]?.versionId ?? null;
+}
+
+interface ErrorState {
+  readonly kind: DocumentCheckErrorKind;
+  readonly message: string;
+  readonly retryable: boolean;
+}
+
+export function DocumentCheckWorkspace({
+  documentId,
+  client,
+  csrfToken,
+  pollIntervalMs = DEFAULT_POLL_INTERVAL_MS,
+  backHref,
+  backLabel = "Başvuruya dön",
+  uploadNewVersionHref,
+  actionHintLabel,
+  onNavigate,
+  onVersionChange,
+}: DocumentCheckWorkspaceProps) {
+  const reducedMotion = usePrefersReducedMotion();
+
+  const [versionsData, setVersionsData] = useState<DocumentVersionsResponse | null>(null);
+  const [versionsLoading, setVersionsLoading] = useState(true);
+  const [versionsError, setVersionsError] = useState<ErrorState | null>(null);
+  const [versionsReloadTick, setVersionsReloadTick] = useState(0);
+
+  const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
+  const [versionLoading, setVersionLoading] = useState(false);
+  const [versionError, setVersionError] = useState<ErrorState | null>(null);
+  const [previewData, setPreviewData] = useState<DocumentPreviewContentResponse | null>(null);
+  const [findingsData, setFindingsData] = useState<DocumentVersionFindingsResponse | null>(null);
+  const [binaryBytes, setBinaryBytes] = useState<Uint8Array | null>(null);
+  const [activeJob, setActiveJob] = useState<AnalysisJobDetailResponse | null>(null);
+  const [pollingJobId, setPollingJobId] = useState<string | null>(null);
+  const [retryBusy, setRetryBusy] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+
+  const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
+  const [focusMarkerSignal, setFocusMarkerSignal] = useState(0);
+  const [focusFindingSignal, setFocusFindingSignal] = useState(0);
+
+  const versionGuardRef = useRef<VersionLoadGuard | null>(null);
+  if (versionGuardRef.current === null) {
+    versionGuardRef.current = new VersionLoadGuard();
+  }
+  const idempotencyRef = useRef<IdempotencyKeyManager | null>(null);
+  if (idempotencyRef.current === null) {
+    idempotencyRef.current = new IdempotencyKeyManager();
+  }
+
+  const navigateOrFollow = useCallback(
+    (event: MouseEvent<HTMLAnchorElement>, target: string) => {
+      if (
+        onNavigate === undefined ||
+        event.button !== 0 ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.shiftKey ||
+        event.altKey
+      ) {
+        return;
+      }
+      event.preventDefault();
+      onNavigate(target);
+    },
+    [onNavigate],
+  );
+
+  // Belge sürümlerini yükle.
+  useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+    versionGuardRef.current?.cancel();
+    setVersionsLoading(true);
+    setVersionsError(null);
+    setVersionsData(null);
+    setSelectedVersionId(null);
+    setSelectedFindingId(null);
+    setPreviewData(null);
+    setFindingsData(null);
+    setBinaryBytes(null);
+    setActiveJob(null);
+    setPollingJobId(null);
+
+    void client
+      .getDocumentVersions(documentId, controller.signal)
+      .then((data) => {
+        if (!active || controller.signal.aborted) return;
+        setVersionsData(data);
+        const initialId = pickInitialVersionId(data);
+        setSelectedVersionId(initialId);
+        setVersionsLoading(false);
+      })
+      .catch((error: unknown) => {
+        if (!active || controller.signal.aborted) return;
+        setVersionsError(classifyDocumentCheckError(error));
+        setVersionsLoading(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+      versionGuardRef.current?.cancel();
+    };
+  }, [client, documentId, versionsReloadTick]);
+
+  const sortedVersions = useMemo(
+    () =>
+      versionsData === null
+        ? []
+        : [...versionsData.items].sort((a, b) => b.versionNumber - a.versionNumber),
+    [versionsData],
+  );
+
+  const selectedVersion: DocumentVersionItem | null = useMemo(
+    () => sortedVersions.find((item) => item.versionId === selectedVersionId) ?? null,
+    [sortedVersions, selectedVersionId],
+  );
+
+  const currentVersion: DocumentVersionItem | null = useMemo(() => {
+    if (versionsData === null) return null;
+    return (
+      sortedVersions.find(
+        (item) => item.isCurrent || item.versionId === versionsData.currentVersionId,
+      ) ?? null
+    );
+  }, [versionsData, sortedVersions]);
+
+  const loadVersion = useCallback(
+    (version: DocumentVersionItem, preservedJob: AnalysisJobDetailResponse | null = null) => {
+      const guard = versionGuardRef.current!;
+      const { token, signal } = guard.begin(version.versionId);
+
+      // Yeni sürüme geçince eski işaret, seçim, önizleme ve analiz durumu anında temizlenir.
+      setSelectedFindingId(null);
+      setPreviewData(null);
+      setFindingsData(null);
+      setBinaryBytes(null);
+      setActiveJob(preservedJob);
+      setPollingJobId(null);
+      setVersionError(null);
+      setRetryError(null);
+      setVersionLoading(true);
+      onVersionChange?.(version.versionId);
+
+      void loadVersionSnapshot(client, version, signal)
+        .then((snapshot) => {
+          if (!guard.isCurrent(token, version.versionId)) return;
+          setPreviewData(snapshot.preview);
+          setFindingsData(snapshot.findings);
+          setBinaryBytes(snapshot.binaryBytes);
+          setActiveJob(snapshot.job ?? preservedJob);
+          setVersionLoading(false);
+
+          const effectiveStatus = snapshot.job?.status ?? preservedJob?.status ?? version.analysisStatus;
+          if (isActiveAnalysisStatus(effectiveStatus) && version.activeJobId !== undefined) {
+            setPollingJobId(version.activeJobId);
+          }
+
+          if (snapshot.findings !== null && snapshot.findings.items.length > 0) {
+            const first = sortFindingsForDisplay(snapshot.findings.items)[0];
+            setSelectedFindingId(first?.findingId ?? null);
+          }
+        })
+        .catch((error: unknown) => {
+          if (!guard.isCurrent(token, version.versionId) || signal.aborted) return;
+          setVersionError(classifyDocumentCheckError(error));
+          setVersionLoading(false);
+        });
+    },
+    [client, onVersionChange],
+  );
+
+  useEffect(() => {
+    if (selectedVersion === null) return;
+    loadVersion(selectedVersion);
+  }, [selectedVersion, loadVersion]);
+
+  // Analiz sırada veya sürüyorken ölçülü aralıkla durum sor; sayfa kapanınca veya sürüm değişince dur.
+  useEffect(() => {
+    if (pollingJobId === null || selectedVersion === null) return;
+    const versionForPoll = selectedVersion;
+
+    const poller = startJobPoller({
+      jobId: pollingJobId,
+      intervalMs: pollIntervalMs,
+      poll: (id, signal) => client.getAnalysisJob(id, signal),
+      onUpdate: (job) => {
+        if (job.documentVersionId !== versionForPoll.versionId) return;
+        setActiveJob(job);
+        if (!isActiveAnalysisStatus(job.status)) {
+          setPollingJobId(null);
+          if (job.status === "completed") {
+            // Analiz bittiğinde bu sürümün güncel önizleme ve bulgularını yükle; tamamlanan iş durumunu koru.
+            const { activeJobId: _cleared, ...completedVersion } = versionForPoll;
+            loadVersion({ ...completedVersion, analysisStatus: "completed" }, job);
+          }
+        }
+      },
+      onError: (error) => {
+        setPollingJobId(null);
+        setVersionError(classifyDocumentCheckError(error));
+      },
+    });
+
+    return () => {
+      poller.stop();
+    };
+  }, [pollingJobId, selectedVersion, pollIntervalMs, client, loadVersion]);
+
+  const findings = findingsData?.items ?? [];
+  const locationGroups = useMemo(() => groupFindingsByLocation(findings), [findings]);
+  const summary = useMemo(
+    () =>
+      summarizeFindings(
+        findings,
+        client.isMockClient ||
+          selectedVersion?.aiExecution?.isMock === true ||
+          activeJob?.aiExecution.isMock === true,
+      ),
+    [findings, client.isMockClient, selectedVersion, activeJob],
+  );
+
+  const selectedFinding = useMemo(
+    () => findings.find((item) => item.findingId === selectedFindingId) ?? null,
+    [findings, selectedFindingId],
+  );
+
+  const selectedLocationKey = useMemo(() => {
+    if (selectedFinding === null || selectedFinding.location.kind === "document") return null;
+    return getLocationKey(selectedFinding.location);
+  }, [selectedFinding]);
+
+  const effectiveAnalysisStatus = activeJob?.status ?? selectedVersion?.analysisStatus ?? "completed";
+  const isAnalysisRunning = isActiveAnalysisStatus(effectiveAnalysisStatus) || pollingJobId !== null;
+  const isAnalysisFailed =
+    !isAnalysisRunning && (effectiveAnalysisStatus === "failed" || effectiveAnalysisStatus === "cancelled");
+  const isOldVersion =
+    selectedVersion !== null &&
+    (!selectedVersion.isCurrent ||
+      (versionsData?.currentVersionId !== null &&
+        versionsData?.currentVersionId !== undefined &&
+        selectedVersion.versionId !== versionsData.currentVersionId));
+
+  function handleActivateGroup(group: FindingLocationGroup) {
+    if (group.findings.length === 0) return;
+    const currentIdx = group.findings.findIndex((item) => item.findingId === selectedFindingId);
+    const nextFinding =
+      currentIdx >= 0 && group.findings.length > 1
+        ? group.findings[(currentIdx + 1) % group.findings.length]!
+        : group.findings[0]!;
+    setSelectedFindingId(nextFinding.findingId);
+  }
+
+  function handleJumpToMarker(finding: DocumentFindingItem) {
+    if (finding.location.kind === "document") return;
+    setSelectedFindingId(finding.findingId);
+    setFocusMarkerSignal((n) => n + 1);
+  }
+
+  function handleJumpToFindings() {
+    setFocusFindingSignal((n) => n + 1);
+  }
+
+  async function handleRetryAnalysis() {
+    if (selectedVersion === null) return;
+    setRetryBusy(true);
+    setRetryError(null);
+    const scope = `retry:${selectedVersion.versionId}`;
+    const idempotencyKey = idempotencyRef.current!.getOrCreate(
+      scope,
+      JSON.stringify({ versionId: selectedVersion.versionId, forceRerun: true, reason: "retry_after_error" }),
+    );
+    try {
+      const created = await client.createAnalysisJob(
+        selectedVersion.versionId,
+        { forceRerun: true, reason: "retry_after_error" },
+        { csrfToken, idempotencyKey },
+      );
+      idempotencyRef.current!.clear(scope);
+      setActiveJob({
+        jobId: created.jobId,
+        analysisRunId: created.analysisRunId,
+        runNumber: created.runNumber,
+        documentVersionId: created.documentVersionId,
+        isCurrentVersion: selectedVersion.isCurrent,
+        isLatestForVersion: false,
+        status: created.status,
+        ruleSetVersionId: created.ruleSetVersionId,
+        policyVersionId: "",
+        analysisProfileVersion: created.analysisProfileVersion,
+        triggerKind: created.triggerKind,
+        requiresHumanReview: false,
+        aiExecution: created.aiExecution,
+      });
+      setPollingJobId(created.jobId);
+    } catch (error) {
+      const classified = classifyDocumentCheckError(error);
+      if (classified.kind === "unauthorized") {
+        setVersionError(classified);
+      } else {
+        setRetryError(classified.message);
+      }
+    } finally {
+      setRetryBusy(false);
+    }
+  }
+
+  function handleMockDownload() {
+    if (selectedVersion === null || binaryBytes === null || binaryBytes.byteLength === 0) return;
+    const copy = new Uint8Array(binaryBytes.byteLength);
+    copy.set(binaryBytes);
+    const blob = new Blob([copy], { type: selectedVersion.mimeType });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = selectedVersion.fileNameSafe ?? `belge-v${selectedVersion.versionNumber}`;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function renderErrorCard(err: ErrorState, onRetry: () => void) {
+    return (
+      <section
+        role="alert"
+        className="space-y-4 rounded-2xl border border-destructive bg-[var(--destructive-background)] p-6 text-destructive"
+      >
+        <h1 className="text-xl font-semibold">
+          {err.kind === "unauthorized"
+            ? "Oturumunuz sona erdi"
+            : err.kind === "not_found"
+              ? "Belge bulunamadı"
+              : err.kind === "forbidden"
+                ? "Erişim yetkiniz yok"
+                : "Bağlantı hatası"}
+        </h1>
+        <p className="text-sm leading-6 text-foreground">{err.message}</p>
+        <div className="flex flex-wrap gap-3">
+          {err.kind === "unauthorized" ? (
+            <a
+              href="/login"
+              onClick={(event) => navigateOrFollow(event, "/login")}
+              style={{ color: "var(--primary-foreground)" }}
+              className="inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground"
+            >
+              Giriş yap
+            </a>
+          ) : (
+            err.retryable && (
+              <Button variant="default" onClick={onRetry}>
+                Yeniden dene
+              </Button>
+            )
+          )}
+          {backHref !== undefined && (
+            <a
+              href={backHref}
+              onClick={(event) => navigateOrFollow(event, backHref)}
+              className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-4 py-2.5 text-sm font-semibold text-foreground"
+            >
+              {backLabel}
+            </a>
+          )}
+        </div>
+      </section>
+    );
+  }
+
+  if (versionsLoading) {
+    return (
+      <div role="status" className="rounded-2xl border border-border bg-secondary p-8 text-sm font-semibold text-foreground">
+        Belge kontrol bilgileri yükleniyor…
+      </div>
+    );
+  }
+
+  if (versionsError !== null) {
+    return renderErrorCard(versionsError, () => setVersionsReloadTick((n) => n + 1));
+  }
+
+  if (versionsData === null || sortedVersions.length === 0 || selectedVersion === null) {
+    return (
+      <section role="status" className="space-y-3 rounded-2xl border border-border bg-secondary p-6">
+        <h1 className="text-2xl font-semibold">Bu belge için henüz sürüm yok</h1>
+        <p className="text-sm text-muted-foreground">Belge yüklendikten sonra kontrol sonuçları burada görünür.</p>
+        {uploadNewVersionHref !== undefined && (
+          <a
+            href={uploadNewVersionHref}
+            onClick={(event) => navigateOrFollow(event, uploadNewVersionHref)}
+            style={{ color: "var(--accent-foreground)" }}
+            className="inline-flex min-h-11 items-center justify-center rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground"
+          >
+            Yeni sürüm yükle
+          </a>
+        )}
+      </section>
+    );
+  }
+
+  const heroHeading = isAnalysisRunning
+    ? effectiveAnalysisStatus === "queued"
+      ? "Belge analiz sırasında"
+      : "Belge kontrol ediliyor"
+    : isAnalysisFailed
+      ? "Analiz tamamlanamadı"
+      : summary.blockingCount > 0
+        ? `Göndermeden önce ${summary.blockingCount} kesin eksik var`
+        : "Kesin eksik bulunmuyor";
+
+  const heroDescription = isAnalysisRunning
+    ? "Kontrol tamamlandığında sonuçlar otomatik olarak yenilenir."
+    : isAnalysisFailed
+      ? "Bu durum sistem kaynaklı bir teknik hatadır; belge eksikliği sayılmaz. Analizi yeniden deneyebilirsiniz."
+      : summary.blockingCount > 0
+        ? "Düzeltilmesi gereken alanlar belgenin üzerinde işaretli. Yalnızca kesin eksikler gönderimi durdurur."
+        : summary.reviewCount > 0 || summary.technicalErrorCount > 0
+          ? "Kesin eksik yok. Komisyon uyarıları ve teknik hatalar gönderimi durdurmaz."
+          : "Bu sürümde gönderimi durduran bir eksik bulunmadı.";
+
+  return (
+    <div className="space-y-5">
+      <header className="rounded-2xl bg-primary px-5 py-6 text-primary-foreground sm:px-8 sm:py-7">
+        <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-primary-foreground/80">
+          <div className="flex flex-wrap items-center gap-2">
+            {backHref !== undefined && (
+              <>
+                <a
+                  href={backHref}
+                  onClick={(event) => navigateOrFollow(event, backHref)}
+                  className="inline-flex min-h-11 items-center underline underline-offset-4 hover:text-white focus-visible:outline-accent"
+                >
+                  {backLabel}
+                </a>
+                <span aria-hidden="true">/</span>
+              </>
+            )}
+            <span className="font-semibold text-white">{versionsData.applicationDocumentType}</span>
+            {selectedVersion.fileNameSafe !== undefined && (
+              <span className="text-primary-foreground/75">· {selectedVersion.fileNameSafe}</span>
+            )}
+          </div>
+
+          {(summary.hasMockAi || client.isMockClient) && (
+            <span
+              data-mock-badge="true"
+              className="rounded-md bg-white/15 px-2.5 py-1 text-[13px] font-semibold text-accent"
+            >
+              {client.isMockClient ? "Örnek veri · Mock AI" : "Mock AI sonucu"}
+            </span>
+          )}
+        </div>
+
+        <div className="mt-4 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+          <div className="min-w-0 space-y-2">
+            <h1 className="text-2xl font-semibold tracking-tight sm:text-4xl">{heroHeading}</h1>
+            <p className="max-w-2xl text-sm leading-6 text-primary-foreground/85 sm:text-base">
+              {heroDescription}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3">
+            {uploadNewVersionHref !== undefined && (
+              <a
+                href={uploadNewVersionHref}
+                onClick={(event) => navigateOrFollow(event, uploadNewVersionHref)}
+                style={{ color: "var(--accent-foreground)" }}
+                className="inline-flex min-h-11 items-center justify-center rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground hover:opacity-90 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
+                Yeni sürüm yükle
+              </a>
+            )}
+            {client.isMockClient ? (
+              <button
+                type="button"
+                disabled={binaryBytes === null || binaryBytes.byteLength === 0}
+                onClick={handleMockDownload}
+                className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-white/30 bg-transparent px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Dosyayı indir
+              </button>
+            ) : (
+              <a
+                href={client.getDownloadUrl(selectedVersion.versionId)}
+                download={selectedVersion.fileNameSafe}
+                className="inline-flex min-h-11 items-center justify-center rounded-lg border border-white/30 bg-transparent px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10"
+              >
+                Dosyayı indir
+              </a>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <label htmlFor="document-version-select" className="text-sm font-semibold text-white">
+              Belge sürümü
+            </label>
+            <select
+              id="document-version-select"
+              value={selectedVersion.versionId}
+              onChange={(event) => setSelectedVersionId(event.target.value)}
+              className="min-h-11 rounded-lg border border-white/30 bg-background px-3 py-2 text-sm font-semibold text-foreground focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            >
+              {sortedVersions.map((ver) => (
+                <option key={ver.versionId} value={ver.versionId}>
+                  Sürüm {ver.versionNumber} {ver.isCurrent ? "(Güncel)" : "(Eski)"} · {formatDateTime(ver.createdAt)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {!isAnalysisRunning && !isAnalysisFailed && versionError === null && (
+            <div className="flex flex-wrap gap-2 text-[13px] font-semibold">
+              <span className="rounded-md bg-white/15 px-2.5 py-1 text-white">
+                Kesin eksik: {summary.blockingCount}
+              </span>
+              <span className="rounded-md bg-white/15 px-2.5 py-1 text-white">
+                Komisyon bakacak: {summary.reviewCount}
+              </span>
+              {summary.technicalErrorCount > 0 && (
+                <span className="rounded-md bg-white/15 px-2.5 py-1 text-accent">
+                  Teknik hata: {summary.technicalErrorCount}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </header>
+
+      {isOldVersion && (
+        <section
+          role="status"
+          data-old-version-banner="true"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-[var(--warning)] bg-[var(--warning-background)] px-4 py-3 text-sm text-foreground"
+        >
+          <div className="space-y-0.5">
+            <p className="font-semibold text-[var(--warning)]">Bu eski sürüm</p>
+            <p className="text-foreground">
+              Sürüm {selectedVersion.versionNumber} görüntüleniyor.
+              {currentVersion !== null
+                ? ` Güncel sürüm Sürüm ${currentVersion.versionNumber} olarak kayıtlı; eski sürüm bulguları gönderimi etkilemez.`
+                : ""}
+            </p>
+          </div>
+          {currentVersion !== null && (
+            <Button
+              variant="default"
+              onClick={() => setSelectedVersionId(currentVersion.versionId)}
+            >
+              Güncel sürüme geç (Sürüm {currentVersion.versionNumber})
+            </Button>
+          )}
+        </section>
+      )}
+
+      {versionError !== null ? (
+        renderErrorCard(versionError, () => loadVersion(selectedVersion))
+      ) : (
+        <div className="grid min-w-0 overflow-hidden rounded-2xl border border-border bg-background lg:grid-cols-[minmax(0,1fr)_22rem]">
+          <section
+            aria-label="Belge görünümü"
+            className="min-w-0 bg-muted p-4 sm:p-6"
+          >
+            {versionLoading ? (
+              <div role="status" className="rounded-xl border border-border bg-background p-6 text-sm font-semibold text-muted-foreground">
+                Sürüm {selectedVersion.versionNumber} yükleniyor…
+              </div>
+            ) : (
+              <DocumentViewer
+                preview={previewData?.safeContent ?? null}
+                binaryBytes={binaryBytes}
+                mimeType={selectedVersion.mimeType}
+                locationGroups={isAnalysisRunning ? [] : locationGroups}
+                selectedLocationKey={isAnalysisRunning ? null : selectedLocationKey}
+                selectedFindingId={isAnalysisRunning ? null : selectedFindingId}
+                reducedMotion={reducedMotion}
+                focusMarkerSignal={focusMarkerSignal}
+                onActivateGroup={handleActivateGroup}
+                onJumpToFindings={handleJumpToFindings}
+              />
+            )}
+          </section>
+
+          <div className="min-w-0 border-t border-border bg-background p-4 sm:p-5 lg:border-t-0 lg:border-l">
+            {versionLoading ? (
+              <p role="status" className="text-sm text-muted-foreground">
+                Bulgular hazırlanıyor…
+              </p>
+            ) : isAnalysisRunning ? (
+              <section role="status" className="space-y-3 rounded-xl border border-border bg-secondary p-4">
+                <p className="text-base font-semibold text-foreground">
+                  {effectiveAnalysisStatus === "queued"
+                    ? "Analiz sırada bekliyor…"
+                    : "Analiz sürüyor…"}
+                </p>
+                <p className="text-sm leading-6 text-muted-foreground">
+                  Belge kuralları kontrol ediliyor. Sayfa açık kaldığı sürece sonuç otomatik yenilenir; sayfadan çıkınca kontrol arka planda devam eder.
+                </p>
+                <div aria-hidden="true" className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                  <div
+                    className={
+                      "h-full w-2/5 rounded-full bg-primary " +
+                      (reducedMotion ? "" : "animate-pulse")
+                    }
+                  />
+                </div>
+              </section>
+            ) : isAnalysisFailed ? (
+              <section role="alert" className="space-y-4 rounded-xl border border-border bg-secondary p-4">
+                <div className="space-y-1.5">
+                  <span className="inline-block rounded-md border border-border bg-background px-2 py-0.5 text-[13px] font-semibold text-foreground">
+                    Teknik hata
+                  </span>
+                  <h2 className="text-lg font-semibold text-foreground">
+                    Analiz tamamlanamadı
+                  </h2>
+                  <p className="text-sm leading-6 text-foreground">
+                    Bu durum sistem veya analiz servisinden kaynaklanan bir teknik hatadır; belge eksikliği sayılmaz ve başvuruyu otomatik reddetmez.
+                  </p>
+                  {activeJob?.errorSummary !== undefined && activeJob.errorSummary.length > 0 && (
+                    <p className="rounded-lg border border-border bg-background p-3 text-[13px] text-muted-foreground">
+                      {activeJob.errorSummary}
+                    </p>
+                  )}
+                </div>
+
+                {retryError !== null && (
+                  <p role="alert" className="rounded-lg border border-destructive bg-[var(--destructive-background)] p-3 text-[13px] text-destructive">
+                    {retryError}
+                  </p>
+                )}
+
+                <Button
+                  variant="default"
+                  className="w-full"
+                  disabled={retryBusy}
+                  onClick={() => {
+                    void handleRetryAnalysis();
+                  }}
+                >
+                  {retryBusy ? "Analiz başlatılıyor…" : "Yeniden dene"}
+                </Button>
+
+                {findings.length > 0 && (
+                  <div className="border-t border-border pt-4">
+                    <FindingsPanel
+                      findings={findings}
+                      summary={summary}
+                      selectedFindingId={selectedFindingId}
+                      reducedMotion={reducedMotion}
+                      focusFindingSignal={focusFindingSignal}
+                      {...(actionHintLabel !== undefined ? { actionHintLabel } : {})}
+                      onSelectFinding={setSelectedFindingId}
+                      onJumpToMarker={handleJumpToMarker}
+                    />
+                  </div>
+                )}
+              </section>
+            ) : (
+              <FindingsPanel
+                findings={findings}
+                summary={summary}
+                selectedFindingId={selectedFindingId}
+                reducedMotion={reducedMotion}
+                focusFindingSignal={focusFindingSignal}
+                {...(actionHintLabel !== undefined ? { actionHintLabel } : {})}
+                onSelectFinding={setSelectedFindingId}
+                onJumpToMarker={handleJumpToMarker}
+              />
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
