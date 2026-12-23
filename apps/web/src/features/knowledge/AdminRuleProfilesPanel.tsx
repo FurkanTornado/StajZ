@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import type {
   AcademicTermSummary,
@@ -9,7 +9,7 @@ import type {
   RuleProfileListResponse,
 } from "@stajz/contracts";
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Input } from "@stajz/ui";
-import { requestJson } from "./api.js";
+import { IdempotencyKeyStore, requestJson } from "./api.js";
 import { ErrorNotice, selectClassName, StatusBadge, StatusNotice, SuccessNotice } from "./components.js";
 import { documentFormatLabel, internshipTypeLabel, ruleStatusLabel, verificationLabel } from "./labels.js";
 
@@ -32,6 +32,7 @@ export function AdminRuleProfilesPanel({
   const [error, setError] = useState("");
   const [isConflict, setIsConflict] = useState(false);
   const [feedback, setFeedback] = useState("");
+  const idempotencyKeysRef = useRef<IdempotencyKeyStore>(new IdempotencyKeyStore());
 
   // Yeni taslak profil formu
   const [departmentId, setDepartmentId] = useState(departments[0]?.id ?? "");
@@ -90,21 +91,24 @@ export function AdminRuleProfilesPanel({
     setError("");
     setIsConflict(false);
     setFeedback("");
+    const body = {
+      policyVersionId,
+      departmentId,
+      termId,
+      internshipType,
+      acceptedDocumentTypes: formats,
+      calendarRules: [
+        { parameterKey: "EK1-26", value: minWorkDays, unit: "business_day" },
+        { parameterKey: "EK1-21", value: leadDays, unit: "unconfirmed_day" },
+      ],
+      sourceRef,
+    };
+    const key = idempotencyKeysRef.current.getOrCreate("create-draft", JSON.stringify(body));
     const result = await requestJson<RuleProfile>("/api/v1/admin/rule-profiles", {
       method: "POST",
       csrfToken,
-      body: {
-        policyVersionId,
-        departmentId,
-        termId,
-        internshipType,
-        acceptedDocumentTypes: formats,
-        calendarRules: [
-          { parameterKey: "EK1-26", value: minWorkDays, unit: "business_day" },
-          { parameterKey: "EK1-21", value: leadDays, unit: "unconfirmed_day" },
-        ],
-        sourceRef,
-      },
+      idempotencyKey: key,
+      body,
     });
     setSubmitting(false);
     if (!result.ok) {
@@ -112,6 +116,7 @@ export function AdminRuleProfilesPanel({
       setIsConflict(result.isConflict);
       return;
     }
+    idempotencyKeysRef.current.clear("create-draft");
     setFeedback("Yeni kural profili taslağı oluşturuldu.");
     await loadProfiles();
   }
@@ -121,10 +126,14 @@ export function AdminRuleProfilesPanel({
     setError("");
     setIsConflict(false);
     setFeedback("");
+    const scope = `activate:${profile.ruleSetVersionId}`;
+    const body = { expectedVersion: profile.revision };
+    const key = idempotencyKeysRef.current.getOrCreate(scope, JSON.stringify(body));
     const result = await requestJson(`/api/v1/admin/rule-profiles/${encodeURIComponent(profile.ruleSetVersionId)}/activate`, {
       method: "POST",
       csrfToken,
-      body: { expectedVersion: profile.revision },
+      idempotencyKey: key,
+      body,
     });
     setSubmitting(false);
     if (!result.ok) {
@@ -132,6 +141,7 @@ export function AdminRuleProfilesPanel({
       setIsConflict(result.isConflict);
       return;
     }
+    idempotencyKeysRef.current.clear(scope);
     setFeedback("Seçilen kural profili etkinleştirildi; önceki etkin sürüm arşive alındı.");
     await loadProfiles();
   }

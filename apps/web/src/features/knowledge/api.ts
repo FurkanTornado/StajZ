@@ -10,6 +10,7 @@ export async function requestJson<T>(
   options: {
     method?: "GET" | "POST" | "PATCH" | "PUT";
     csrfToken?: string | null;
+    idempotencyKey?: string;
     body?: unknown;
     noStore?: boolean;
   } = {},
@@ -21,6 +22,9 @@ export async function requestJson<T>(
   }
   if (method !== "GET" && options.csrfToken !== undefined && options.csrfToken !== null && options.csrfToken.length > 0) {
     headers["x-csrf-token"] = options.csrfToken;
+  }
+  if (method !== "GET" && options.idempotencyKey !== undefined && options.idempotencyKey.length > 0) {
+    headers["idempotency-key"] = options.idempotencyKey;
   }
 
   try {
@@ -53,6 +57,24 @@ export async function requestJson<T>(
     return { ok: false, isConflict: false, isNotFound: response.status === 404, message };
   } catch {
     return { ok: false, isConflict: false, isNotFound: false, message: "Sunucuya ulaşılamadı. Bağlantınızı kontrol edip yeniden deneyin." };
+  }
+}
+
+export class IdempotencyKeyStore {
+  private readonly entries = new Map<string, { signature: string; key: string }>();
+
+  getOrCreate(scope: string, signature: string, generate: () => string = () => crypto.randomUUID()): string {
+    const existing = this.entries.get(scope);
+    if (existing !== undefined && existing.signature === signature) {
+      return existing.key;
+    }
+    const key = generate();
+    this.entries.set(scope, { signature, key });
+    return key;
+  }
+
+  clear(scope: string): void {
+    this.entries.delete(scope);
   }
 }
 

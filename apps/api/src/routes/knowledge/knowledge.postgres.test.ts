@@ -71,11 +71,12 @@ async function login(app: ReturnType<typeof buildApiApp>, accountHandle: string)
   return { cookie: cookieFrom(response.headers), csrfToken: body.csrfToken, user: body.user };
 }
 
-function authHeaders(session: SessionHandle, includeCsrf = true): Record<string, string> {
+function authHeaders(session: SessionHandle, includeCsrf = true, idempotencyKey?: string): Record<string, string> {
   return {
     cookie: session.cookie,
     origin: "http://127.0.0.1:5202",
     ...(includeCsrf ? { "x-csrf-token": session.csrfToken } : {}),
+    ...(idempotencyKey !== undefined ? { "idempotency-key": idempotencyKey } : {}),
   };
 }
 
@@ -640,7 +641,7 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
       expect((await harness.app.inject({
         method: "POST",
         url: "/api/v1/admin/rule-profiles",
-        headers: authHeaders(admin),
+        headers: authHeaders(admin, true, randomUUID()),
         payload: {
           policyVersionId: POLICY_A,
           departmentId: DEPT_A,
@@ -743,7 +744,7 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
       const draft1 = await harness.app.inject({
         method: "POST",
         url: "/api/v1/admin/rule-profiles",
-        headers: authHeaders(admin),
+        headers: authHeaders(admin, true, randomUUID()),
         payload: {
           policyVersionId: POLICY_A,
           departmentId: DEPT_A,
@@ -765,7 +766,7 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
       const draft2 = await harness.app.inject({
         method: "POST",
         url: "/api/v1/admin/rule-profiles",
-        headers: authHeaders(admin),
+        headers: authHeaders(admin, true, randomUUID()),
         payload: {
           policyVersionId: POLICY_A,
           departmentId: DEPT_A,
@@ -783,18 +784,18 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
       const act1 = await harness.app.inject({
         method: "POST",
         url: `/api/v1/admin/rule-profiles/${draft1.json().ruleSetVersionId}/activate`,
-        headers: authHeaders(admin),
+        headers: authHeaders(admin, true, randomUUID()),
         payload: { expectedVersion: 1 },
       });
       expect(act1.statusCode).toBe(200);
       expect(act1.json().status).toBe("active");
       expect(act1.json().revision).toBe(2);
 
-      // Create draft3 and fire two concurrent activations on draft2 and draft3 (same scope!)
+      // Create draft3 and fire two concurrent activations on draft2 (with distinct keys!)
       const draft3 = await harness.app.inject({
         method: "POST",
         url: "/api/v1/admin/rule-profiles",
-        headers: authHeaders(admin),
+        headers: authHeaders(admin, true, randomUUID()),
         payload: {
           policyVersionId: POLICY_A,
           departmentId: DEPT_A,
@@ -811,13 +812,13 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
         harness.app.inject({
           method: "POST",
           url: `/api/v1/admin/rule-profiles/${draft2.json().ruleSetVersionId}/activate`,
-          headers: authHeaders(admin),
+          headers: authHeaders(admin, true, randomUUID()),
           payload: { expectedVersion: 1 },
         }),
         harness.app.inject({
           method: "POST",
           url: `/api/v1/admin/rule-profiles/${draft2.json().ruleSetVersionId}/activate`,
-          headers: authHeaders(admin),
+          headers: authHeaders(admin, true, randomUUID()),
           payload: { expectedVersion: 1 },
         }),
       ]);
@@ -829,7 +830,7 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
       expect((await harness.app.inject({
         method: "POST",
         url: `/api/v1/admin/rule-profiles/${draft3.json().ruleSetVersionId}/activate`,
-        headers: authHeaders(admin),
+        headers: authHeaders(admin, true, randomUUID()),
         payload: { expectedVersion: 99 },
       })).statusCode).toBe(409);
 
@@ -1478,7 +1479,7 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
       const crossPolicy = await harness.app.inject({
         method: "POST",
         url: "/api/v1/admin/rule-profiles",
-        headers: authHeaders(admin),
+        headers: authHeaders(admin, true, randomUUID()),
         payload: {
           policyVersionId: POLICY_B,
           departmentId: DEPT_A,
@@ -1495,7 +1496,7 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
       const crossBase = await harness.app.inject({
         method: "POST",
         url: "/api/v1/admin/rule-profiles",
-        headers: authHeaders(admin),
+        headers: authHeaders(admin, true, randomUUID()),
         payload: {
           baseRuleSetVersionId: SEEDED_RSV_ACTIVE_B,
           policyVersionId: POLICY_A,
@@ -1524,7 +1525,7 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
         const crossTerm = await harness.app.inject({
           method: "POST",
           url: "/api/v1/admin/rule-profiles",
-          headers: authHeaders(admin),
+          headers: authHeaders(admin, true, randomUUID()),
           payload: {
             policyVersionId: POLICY_A,
             departmentId: DEPT_A,
@@ -1545,7 +1546,7 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
       const valid = await harness.app.inject({
         method: "POST",
         url: "/api/v1/admin/rule-profiles",
-        headers: authHeaders(admin),
+        headers: authHeaders(admin, true, randomUUID()),
         payload: {
           baseRuleSetVersionId: SEEDED_RSV_ACTIVE_A,
           policyVersionId: POLICY_A,
@@ -1804,6 +1805,176 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
       });
       expect(paramNul.statusCode).toBe(400);
       expect(paramNul.json().error.code).toBe("INVALID_INPUT");
+    } finally {
+      await harness.close();
+    }
+  });
+
+  it("enforces Idempotency-Key atomically on rule profile creation and activation (including concurrent create)", async () => {
+    const harness = createTestHarness();
+    try {
+      const admin = await login(harness.app, "demo-admin");
+      const uniqueType = `idem_${randomUUID().slice(0, 8)}`;
+      const createPayload = {
+        policyVersionId: POLICY_A,
+        departmentId: DEPT_A,
+        termId: TERM_1,
+        internshipType: uniqueType,
+        acceptedDocumentTypes: ["pdf", "docx"],
+        calendarRules: [{ parameterKey: "EK1-26", value: "20", unit: "business_day" }],
+        sourceRef: "IDEM-TEST",
+      };
+
+      // 1. Missing Idempotency-Key -> 400 IDEMPOTENCY_KEY_REQUIRED
+      const missingKey = await harness.app.inject({
+        method: "POST",
+        url: "/api/v1/admin/rule-profiles",
+        headers: authHeaders(admin),
+        payload: createPayload,
+      });
+      expect(missingKey.statusCode).toBe(400);
+      expect(missingKey.json().error.code).toBe("IDEMPOTENCY_KEY_REQUIRED");
+
+      // 2. Concurrent create with same key -> single profile, single audit, one replayed
+      const createKey = randomUUID();
+      const [c1, c2] = await Promise.all([
+        harness.app.inject({
+          method: "POST",
+          url: "/api/v1/admin/rule-profiles",
+          headers: authHeaders(admin, true, createKey),
+          payload: createPayload,
+        }),
+        harness.app.inject({
+          method: "POST",
+          url: "/api/v1/admin/rule-profiles",
+          headers: authHeaders(admin, true, createKey),
+          payload: createPayload,
+        }),
+      ]);
+      expect(c1.statusCode).toBe(201);
+      expect(c2.statusCode).toBe(201);
+      const profileId = c1.json().ruleSetVersionId as string;
+      expect(c2.json().ruleSetVersionId).toBe(profileId);
+      expect([c1, c2].filter((r) => r.headers["idempotent-replayed"] === "true")).toHaveLength(1);
+
+      const createdCount = await harness.database.pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM rule_set_versions WHERE internship_type = $1",
+        [uniqueType],
+      );
+      expect(Number(createdCount.rows[0]?.count)).toBe(1);
+
+      const createAuditCount = await harness.database.pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM audit_events WHERE target_id = $1 AND action = 'rule_profile.draft_created'",
+        [profileId],
+      );
+      expect(Number(createAuditCount.rows[0]?.count)).toBe(1);
+
+      // 3. Same key + different body -> 409 IDEMPOTENCY_KEY_REUSED
+      const reusedCreate = await harness.app.inject({
+        method: "POST",
+        url: "/api/v1/admin/rule-profiles",
+        headers: authHeaders(admin, true, createKey),
+        payload: { ...createPayload, sourceRef: "IDEM-DIFFERENT" },
+      });
+      expect(reusedCreate.statusCode).toBe(409);
+      expect(reusedCreate.json().error.code).toBe("IDEMPOTENCY_KEY_REUSED");
+
+      // 4. Failed create leaves no profile, no audit, no idempotency record
+      const failedCreateKey = randomUUID();
+      const failedCreate = await harness.app.inject({
+        method: "POST",
+        url: "/api/v1/admin/rule-profiles",
+        headers: authHeaders(admin, true, failedCreateKey),
+        payload: { ...createPayload, policyVersionId: POLICY_B },
+      });
+      expect(failedCreate.statusCode).toBe(422);
+      const failedIdemRows = await harness.database.pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM idempotency_records WHERE idempotency_key = $1",
+        [failedCreateKey],
+      );
+      expect(Number(failedIdemRows.rows[0]?.count)).toBe(0);
+
+      // 5. Missing Idempotency-Key on activate -> 400 IDEMPOTENCY_KEY_REQUIRED
+      const missingActKey = await harness.app.inject({
+        method: "POST",
+        url: `/api/v1/admin/rule-profiles/${profileId}/activate`,
+        headers: authHeaders(admin),
+        payload: { expectedVersion: 1 },
+      });
+      expect(missingActKey.statusCode).toBe(400);
+      expect(missingActKey.json().error.code).toBe("IDEMPOTENCY_KEY_REQUIRED");
+
+      // 6. Failed activate leaves no idempotency record or activation audit
+      const failedActKey = randomUUID();
+      const failedAct = await harness.app.inject({
+        method: "POST",
+        url: `/api/v1/admin/rule-profiles/${profileId}/activate`,
+        headers: authHeaders(admin, true, failedActKey),
+        payload: { expectedVersion: 99 },
+      });
+      expect(failedAct.statusCode).toBe(409);
+      const failedActIdem = await harness.database.pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM idempotency_records WHERE idempotency_key = $1",
+        [failedActKey],
+      );
+      expect(Number(failedActIdem.rows[0]?.count)).toBe(0);
+
+      // 7. Activate with key -> 200, replay -> 200 + Idempotent-Replayed, different body -> 409
+      const actKey = randomUUID();
+      const actFirst = await harness.app.inject({
+        method: "POST",
+        url: `/api/v1/admin/rule-profiles/${profileId}/activate`,
+        headers: authHeaders(admin, true, actKey),
+        payload: { expectedVersion: 1 },
+      });
+      expect(actFirst.statusCode).toBe(200);
+      expect(actFirst.headers["idempotent-replayed"]).toBeUndefined();
+
+      const actReplay = await harness.app.inject({
+        method: "POST",
+        url: `/api/v1/admin/rule-profiles/${profileId}/activate`,
+        headers: authHeaders(admin, true, actKey),
+        payload: { expectedVersion: 1 },
+      });
+      expect(actReplay.statusCode).toBe(200);
+      expect(actReplay.headers["idempotent-replayed"]).toBe("true");
+      expect(actReplay.json()).toEqual(actFirst.json());
+
+      const actReused = await harness.app.inject({
+        method: "POST",
+        url: `/api/v1/admin/rule-profiles/${profileId}/activate`,
+        headers: authHeaders(admin, true, actKey),
+        payload: { expectedVersion: 2 },
+      });
+      expect(actReused.statusCode).toBe(409);
+      expect(actReused.json().error.code).toBe("IDEMPOTENCY_KEY_REUSED");
+
+      const actAuditCount = await harness.database.pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM audit_events WHERE target_id = $1 AND action = 'rule_profile.activated'",
+        [profileId],
+      );
+      expect(Number(actAuditCount.rows[0]?.count)).toBe(1);
+
+      // 8. Same activate key on a DIFFERENT ruleSetVersionId succeeds (profile ID is part of scope)
+      const secondDraft = await harness.app.inject({
+        method: "POST",
+        url: "/api/v1/admin/rule-profiles",
+        headers: authHeaders(admin, true, randomUUID()),
+        payload: { ...createPayload, sourceRef: "IDEM-V2" },
+      });
+      expect(secondDraft.statusCode).toBe(201);
+      const secondProfileId = secondDraft.json().ruleSetVersionId as string;
+
+      const actSecondWithSameKey = await harness.app.inject({
+        method: "POST",
+        url: `/api/v1/admin/rule-profiles/${secondProfileId}/activate`,
+        headers: authHeaders(admin, true, actKey),
+        payload: { expectedVersion: 1 },
+      });
+      expect(actSecondWithSameKey.statusCode).toBe(200);
+      expect(actSecondWithSameKey.headers["idempotent-replayed"]).toBeUndefined();
+      expect(actSecondWithSameKey.json().ruleSetVersionId).toBe(secondProfileId);
+      expect(actSecondWithSameKey.json().previousActiveRuleSetVersionId).toBe(profileId);
     } finally {
       await harness.close();
     }

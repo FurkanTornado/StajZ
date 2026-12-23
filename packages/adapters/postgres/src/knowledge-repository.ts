@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, desc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
-import type { NodePgDatabase } from "drizzle-orm/node-postgres";
+import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import type { PoolClient } from "pg";
 import type {
   AcademicTermSummary,
   AdminKnowledgeDocument,
@@ -41,6 +42,7 @@ export * from "./schema-knowledge.js";
 
 type Database = NodePgDatabase<typeof baseSchema>;
 type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
+type QueryExecutor = Database | Transaction;
 
 function pgErrorCode(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;
@@ -62,7 +64,7 @@ function mapPgError(error: unknown, conflictMessage = "Eşzamanlı güncelleme �
   throw error;
 }
 
-async function insertAudit(tx: Transaction, audit: AuditRecordInput): Promise<void> {
+async function insertAudit(tx: QueryExecutor, audit: AuditRecordInput): Promise<void> {
   await tx.insert(baseSchema.auditEvents).values({
     id: randomUUID(),
     actorUserId: audit.actorUserId,
@@ -105,7 +107,21 @@ function toAdminUser(
 }
 
 export class PostgresKnowledgeRepository {
-  constructor(private readonly db: Database) {}
+  constructor(
+    private readonly db: Database,
+    private readonly inTransaction = false,
+  ) {}
+
+  static forTransactionClient(client: PoolClient): PostgresKnowledgeRepository {
+    return new PostgresKnowledgeRepository(drizzle(client, { schema: baseSchema }), true);
+  }
+
+  private runInTransaction<T>(work: (tx: QueryExecutor) => Promise<T>): Promise<T> {
+    if (this.inTransaction) {
+      return work(this.db);
+    }
+    return this.db.transaction(work);
+  }
 
   ports(): KnowledgeModulePorts {
     return {
@@ -1306,7 +1322,7 @@ export class PostgresKnowledgeRepository {
     audit: AuditRecordInput;
   }): Promise<RuleProfile> {
     try {
-      return await this.db.transaction(async (tx) => {
+      return await this.runInTransaction(async (tx) => {
         const scopeKey = `rsv_create:${input.departmentId}:${input.termId}:${input.internshipType}`;
         await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${scopeKey}))`);
 
@@ -1389,7 +1405,7 @@ export class PostgresKnowledgeRepository {
     audit: AuditRecordInput;
   }) {
     try {
-      return await this.db.transaction(async (tx) => {
+      return await this.runInTransaction(async (tx) => {
         const preview = await tx.execute<{
           id: string;
           department_id: string;

@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import { canOpen } from "../../routing.js";
+import { IdempotencyKeyStore } from "./api.js";
 import { knowledgeRoutes } from "./routes.js";
 
 describe("knowledge web routes and UI constraints", () => {
@@ -37,5 +38,27 @@ describe("knowledge web routes and UI constraints", () => {
       expect(source).not.toMatch(/M01-W02|G07-P01|G08-P02/);
       expect(source).not.toMatch(/\b(403|404|409|415|422|500)\b/);
     }
+  });
+
+  it("reuses the same idempotency key on retry for identical payloads and rotates after success or payload change", () => {
+    const store = new IdempotencyKeyStore();
+    let seq = 0;
+    const nextKey = () => `key-${++seq}`;
+
+    const first = store.getOrCreate("create-draft", "{\"a\":1}", nextKey);
+    const retryAfterNetworkError = store.getOrCreate("create-draft", "{\"a\":1}", nextKey);
+    expect(retryAfterNetworkError).toBe(first);
+
+    const changedPayload = store.getOrCreate("create-draft", "{\"a\":2}", nextKey);
+    expect(changedPayload).not.toBe(first);
+
+    store.clear("create-draft");
+    const afterSuccess = store.getOrCreate("create-draft", "{\"a\":2}", nextKey);
+    expect(afterSuccess).not.toBe(changedPayload);
+
+    const actA = store.getOrCreate("activate:p1", "{\"expectedVersion\":1}", nextKey);
+    const actB = store.getOrCreate("activate:p2", "{\"expectedVersion\":1}", nextKey);
+    expect(actA).not.toBe(actB);
+    expect(store.getOrCreate("activate:p1", "{\"expectedVersion\":1}", nextKey)).toBe(actA);
   });
 });

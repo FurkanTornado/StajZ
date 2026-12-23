@@ -12,6 +12,10 @@ import {
 import { PostgresKnowledgeRepository, type createDatabase } from "@stajz/postgres";
 import { HttpFailure } from "../../http/failure.js";
 
+type TransactionClient = {
+  query(sql: string, values?: unknown[]): Promise<{ rows: Record<string, any>[] }>;
+};
+
 export type KnowledgeServices = {
   knowledge: KnowledgeService;
   calendars: CalendarService;
@@ -20,6 +24,9 @@ export type KnowledgeServices = {
   adminUsers: AdminUserService;
   systemSettings: SystemSettingService;
   auditEvents: AuditEventService;
+  withRuleProfileTransaction: <T>(
+    work: (client: TransactionClient, ruleProfiles: RuleProfileService) => Promise<T>,
+  ) => Promise<T>;
 };
 
 export function createKnowledgeServices(database: ReturnType<typeof createDatabase>): KnowledgeServices {
@@ -32,6 +39,21 @@ export function createKnowledgeServices(database: ReturnType<typeof createDataba
     adminUsers: new AdminUserService(ports),
     systemSettings: new SystemSettingService(ports),
     auditEvents: new AuditEventService(ports),
+    withRuleProfileTransaction: async (work) => {
+      const client = await database.pool.connect();
+      try {
+        await client.query("BEGIN");
+        const txPorts = PostgresKnowledgeRepository.forTransactionClient(client).ports();
+        const result = await work(client, new RuleProfileService(txPorts));
+        await client.query("COMMIT");
+        return result;
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    },
   };
 }
 

@@ -68,11 +68,9 @@ export class RuleProfileService {
       return { parameterKey, value, unit };
     });
 
-    const [department, term, policy] = await Promise.all([
-      this.ports.scopes.findDepartmentScope(input.departmentId),
-      this.ports.scopes.findTermScope(input.termId),
-      this.ports.scopes.findPolicyVersionScope(input.policyVersionId),
-    ]);
+    const department = await this.ports.scopes.findDepartmentScope(input.departmentId);
+    const term = await this.ports.scopes.findTermScope(input.termId);
+    const policy = await this.ports.scopes.findPolicyVersionScope(input.policyVersionId);
     if (department === null || term === null || policy === null) {
       throw unprocessable("Bölüm, dönem veya politika sürümü bulunamadı.");
     }

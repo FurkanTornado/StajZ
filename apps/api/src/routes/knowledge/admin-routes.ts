@@ -40,6 +40,7 @@ import {
 } from "@stajz/contracts";
 import type { FastifyInstance } from "fastify";
 import { HttpFailure } from "../../http/failure.js";
+import { idempotencyKey, withIdempotency } from "../../http/idempotency.js";
 import type { RouteContext } from "../../http/route-context.js";
 import { parseIfMatchVersion, resolveExpectedVersion, runKnowledge, setNoStore, type KnowledgeServices } from "./helpers.js";
 
@@ -421,12 +422,27 @@ export function registerAdminRoutes(
   }, async (request, reply) => {
     setNoStore(reply);
     const session = await context.authenticateMutation(request);
-    const created = await runKnowledge(() =>
-      services.ruleProfiles.createDraftRuleProfile(
-        { actor: session.actor, requestId: request.id, now: context.now() },
+    if (!session.actor.roles.includes("admin")) {
+      throw new HttpFailure(403, { code: "forbidden", message: "Bu işlem yalnızca yöneticilere açıktır.", retryable: false });
+    }
+    const key = idempotencyKey(request.headers["idempotency-key"]);
+    const result = await services.withRuleProfileTransaction((client, ruleProfiles) =>
+      withIdempotency(
+        { client },
+        { userId: session.actor.userId, endpoint: "admin.rule_profiles.create", key },
         request.body,
+        async () => ({
+          status: 201,
+          body: await runKnowledge(() =>
+            ruleProfiles.createDraftRuleProfile(
+              { actor: session.actor, requestId: request.id, now: context.now() },
+              request.body,
+            )),
+        }),
+        context.now(),
       ));
-    return reply.code(201).send(created);
+    if (result.replayed) reply.header("Idempotent-Replayed", "true");
+    return reply.code(result.status).send(result.body);
   });
 
   app.post<{
@@ -449,13 +465,30 @@ export function registerAdminRoutes(
   }, async (request, reply) => {
     setNoStore(reply);
     const session = await context.authenticateMutation(request);
+    if (!session.actor.roles.includes("admin")) {
+      throw new HttpFailure(403, { code: "forbidden", message: "Bu işlem yalnızca yöneticilere açıktır.", retryable: false });
+    }
     const expectedVersion = resolveExpectedVersion(request.body.expectedVersion, request.headers["if-match"]);
-    return await runKnowledge(() =>
-      services.ruleProfiles.activateRuleProfile(
-        { actor: session.actor, requestId: request.id, now: context.now() },
-        request.params.ruleSetVersionId,
-        expectedVersion,
+    const key = idempotencyKey(request.headers["idempotency-key"]);
+    const ruleSetVersionId = request.params.ruleSetVersionId;
+    const result = await services.withRuleProfileTransaction((client, ruleProfiles) =>
+      withIdempotency(
+        { client },
+        { userId: session.actor.userId, endpoint: `admin.rule_profiles.${ruleSetVersionId}.activate`, key },
+        request.body,
+        async () => ({
+          status: 200,
+          body: await runKnowledge(() =>
+            ruleProfiles.activateRuleProfile(
+              { actor: session.actor, requestId: request.id, now: context.now() },
+              ruleSetVersionId,
+              expectedVersion,
+            )),
+        }),
+        context.now(),
       ));
+    if (result.replayed) reply.header("Idempotent-Replayed", "true");
+    return reply.code(result.status).send(result.body);
   });
 
   // --- Admin Audit Events ---
