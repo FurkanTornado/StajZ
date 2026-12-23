@@ -6,20 +6,14 @@ import type { FastifyError } from "fastify";
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { Type } from "@sinclair/typebox";
 import type { ApiConfig } from "./config.js";
+import { HttpFailure } from "./http/failure.js";
+import { createRouteContext, verifyRequestOrigin } from "./http/route-context.js";
+import type { RouteModule } from "./http/route-context.js";
 import { IdentityFailure, SessionService } from "@stajz/identity";
 
 const LOGIN_CSRF_COOKIE_NAME = "stajz_login_csrf";
 
-export class HttpFailure extends Error {
-  constructor(
-    readonly statusCode: number,
-    readonly internalError: InternalError,
-    readonly publicCode?: string,
-  ) {
-    super(internalError.message);
-    this.name = "HttpFailure";
-  }
-}
+export { HttpFailure };
 
 export type ApiDependencies = {
   config: ApiConfig;
@@ -27,6 +21,7 @@ export type ApiDependencies = {
   identityRepository: IdentityRepository;
   logStream?: NodeJS.WritableStream;
   now?: () => Date;
+  routeModules?: readonly RouteModule[];
 };
 
 const loginBodySchema = Type.Object({
@@ -221,16 +216,12 @@ export function buildApiApp(dependencies: ApiDependencies) {
     return reply.code(204).send();
   });
 
-  return app;
-}
+  const routeContext = createRouteContext(config, sessionService, () => currentTime(dependencies));
+  for (const registerRoutes of dependencies.routeModules ?? []) {
+    void app.register(async (scope) => { registerRoutes(scope, routeContext); });
+  }
 
-function verifyRequestOrigin(origin: string | undefined, fetchSite: string | undefined, appOrigin: string): void {
-  if (origin !== undefined && origin !== appOrigin) {
-    throw new HttpFailure(403, { code: "forbidden", message: "İstek kaynağı doğrulanamadı.", retryable: false }, "CSRF_FAILED");
-  }
-  if (origin === undefined && fetchSite === "cross-site") {
-    throw new HttpFailure(403, { code: "forbidden", message: "İstek kaynağı doğrulanamadı.", retryable: false }, "CSRF_FAILED");
-  }
+  return app;
 }
 
 function verifyAnonymousCsrf(cookieToken: string | undefined, headerToken: string | undefined): void {

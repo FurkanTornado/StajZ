@@ -1,0 +1,6 @@
+import type { FeatureRoute } from "../routing.js";
+import { chatRoutes } from "./chat/routes.js";
+import { internshipRoutes } from "./internships/routes.js";
+import { knowledgeRoutes } from "./knowledge/routes.js";
+
+export const featureRoutes: readonly FeatureRoute[] = [...internshipRoutes, ...knowledgeRoutes, ...chatRoutes];

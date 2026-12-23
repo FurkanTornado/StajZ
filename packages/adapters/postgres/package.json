@@ -11,7 +11,12 @@
     "db:seed": "tsx src/seed-synthetic.ts"
   },
   "dependencies": {
+    "@stajz/ai-chat": "workspace:*",
+    "@stajz/ai-core": "workspace:*",
+    "@stajz/contracts": "workspace:*",
     "@stajz/identity": "workspace:*",
+    "@stajz/internships": "workspace:*",
+    "@stajz/knowledge": "workspace:*",
     "dotenv": "16.6.1",
     "drizzle-orm": "0.45.4",
     "pg": "8.16.3"

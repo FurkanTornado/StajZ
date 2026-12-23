@@ -3,15 +3,24 @@ import { createDatabase, PostgresIdentityRepository } from "@stajz/postgres";
 import { ScenarioIdentityProvider } from "@stajz/identity";
 import { buildApiApp } from "./app.js";
 import { readApiConfig } from "./config.js";
+import { createChatRoutes } from "./routes/chat.js";
+import { createInternshipRoutes } from "./routes/internships.js";
+import { createKnowledgeRoutes } from "./routes/knowledge.js";
 
 const config = readApiConfig();
 const databaseUrl = process.env.DATABASE_URL;
 if (databaseUrl === undefined || databaseUrl.length === 0) throw new Error("DATABASE_URL zorunludur.");
 
-const { db, pool } = createDatabase(databaseUrl);
+const database = createDatabase(databaseUrl);
+const { db, pool } = database;
 const identityRepository = new PostgresIdentityRepository(db);
 const identityProvider = new ScenarioIdentityProvider(identityRepository);
-const app = buildApiApp({ config, identityRepository, identityProvider });
+const app = buildApiApp({
+  config,
+  identityRepository,
+  identityProvider,
+  routeModules: [createInternshipRoutes(database), createKnowledgeRoutes(database), createChatRoutes(database)],
+});
 
 const close = async () => {
   await app.close();
