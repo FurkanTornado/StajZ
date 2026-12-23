@@ -29,6 +29,9 @@ importers:
       '@sinclair/typebox':
         specifier: 0.34.41
         version: 0.34.41
+      '@stajz/adapter-ai':
+        specifier: workspace:*
+        version: link:../../packages/adapters/ai
       '@stajz/ai-chat':
         specifier: workspace:*
         version: link:../../packages/modules/ai-chat
@@ -100,6 +103,15 @@ importers:
       vite:
         specifier: 8.4.4
         version: 8.4.4(@types/node@22.19.7)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.16)
+
+  packages/adapters/ai:
+    dependencies:
+      '@stajz/ai-core':
+        specifier: workspace:*
+        version: link:../../ai-core
+      '@stajz/contracts':
+        specifier: workspace:*
+        version: link:../../contracts
 
   packages/adapters/documents:
     dependencies:

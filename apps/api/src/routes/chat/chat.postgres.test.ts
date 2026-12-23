@@ -711,7 +711,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       const msgRes = await app.inject({
         method: "POST",
         url: `/api/v1/chat/threads/${threadId}/messages`,
-        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken, "idempotency-key": randomUUID() },
         payload: { content: `${archiveToken} staj kuralı nedir?` },
       });
       expect(msgRes.statusCode).toBe(200);
@@ -761,7 +761,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
           await app.inject({
             method: "POST",
             url: `/api/v1/chat/threads/${threadId}/messages`,
-            headers: { cookie: studentB.cookie, "x-csrf-token": studentB.csrfToken },
+            headers: { cookie: studentB.cookie, "x-csrf-token": studentB.csrfToken, "idempotency-key": randomUUID() },
             payload: { content: "Yetkisiz mesaj" },
           })
         ).statusCode,
@@ -824,7 +824,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       });
       expect(fbRes.statusCode).toBe(201);
       expect(fbRes.headers["cache-control"]).toBe("no-store");
-      expect(fbRes.json().queuedForReview).toBe(false);
+      expect(fbRes.json().queuedForReview).toBe(true);
 
       const fbRow = await pool.query<{ reason: string; note: string }>(
         "SELECT reason, note FROM chat_feedback WHERE id = $1",
@@ -862,7 +862,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       const noSourceRes = await app.inject({
         method: "POST",
         url: `/api/v1/chat/threads/${threadId}/messages`,
-        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken, "idempotency-key": randomUUID() },
         payload: { content: "Staj yerinde öğle yemeği veriliyor mu?" },
       });
       const noSourceEv = parseSseBody(noSourceRes.body);
@@ -872,7 +872,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       const conflictRes = await app.inject({
         method: "POST",
         url: `/api/v1/chat/threads/${threadId}/messages`,
-        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken, "idempotency-key": randomUUID() },
         payload: { content: "Belgeleri nereye vereceğim?" },
       });
       const conflictEv = parseSseBody(conflictRes.body);
@@ -885,7 +885,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       const naturalDeliveryRes = await app.inject({
         method: "POST",
         url: `/api/v1/chat/threads/${threadId}/messages`,
-        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken, "idempotency-key": randomUUID() },
         payload: { content: "Belgelerimi nereye teslim ederim?" },
       });
       const naturalDeliveryEv = parseSseBody(naturalDeliveryRes.body);
@@ -899,7 +899,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
         const durRes = await app.inject({
           method: "POST",
           url: `/api/v1/chat/threads/${threadId}/messages`,
-          headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+          headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken, "idempotency-key": randomUUID() },
           payload: { content: naturalPrompt },
         });
         const durEv = parseSseBody(durRes.body);
@@ -912,7 +912,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       const oosRes = await app.inject({
         method: "POST",
         url: `/api/v1/chat/threads/${threadId}/messages`,
-        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken, "idempotency-key": randomUUID() },
         payload: { content: "Bana bir film önerir misin?" },
       });
       expect(parseSseBody(oosRes.body).find((e) => e.event === "uncertainty")?.data.reason).toBe("out_of_scope");
@@ -930,7 +930,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       const nulMsg = await app.inject({
         method: "POST",
         url: `/api/v1/chat/threads/${threadId}/messages`,
-        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken, "idempotency-key": randomUUID() },
         payload: { content: "Staj\u0000kaç gün?" },
       });
       expect(nulMsg.statusCode).toBe(400);
@@ -941,7 +941,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       const badMockRes = await app.inject({
         method: "POST",
         url: `/api/v1/chat/threads/${threadId}/messages`,
-        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken, "idempotency-key": randomUUID() },
         payload: { content: "Yaz stajı kaç iş günü?" },
       });
       const badMockEv = parseSseBody(badMockRes.body);
@@ -1064,6 +1064,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
           "content-type": "application/json",
           cookie: sessionCookie,
           "x-csrf-token": csrfToken,
+          "idempotency-key": randomUUID(),
         },
         body: JSON.stringify({ content: "Yaz stajı kaç iş günü?" }),
       });
@@ -1096,6 +1097,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
           "content-type": "application/json",
           cookie: sessionCookie,
           "x-csrf-token": csrfToken,
+          "idempotency-key": randomUUID(),
         },
         body: JSON.stringify({ content: "Yaz stajı kaç iş günü?" }),
       });
@@ -1109,6 +1111,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
           "content-type": "application/json",
           cookie: sessionCookie,
           "x-csrf-token": csrfToken,
+          "idempotency-key": randomUUID(),
         },
         body: JSON.stringify({ content: "İkinci eşzamanlı mesaj" }),
       });
@@ -1142,6 +1145,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
           "content-type": "application/json",
           cookie: sessionCookie,
           "x-csrf-token": csrfToken,
+          "idempotency-key": randomUUID(),
         },
         body: JSON.stringify({ content: "Yaz stajı kaç iş günü?" }),
         signal: abortController.signal,
@@ -1166,6 +1170,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
           "content-type": "application/json",
           cookie: sessionCookie,
           "x-csrf-token": csrfToken,
+          "idempotency-key": randomUUID(),
         },
         body: JSON.stringify({ content: "Yaz stajı kaç iş günü?" }),
       });
@@ -1184,6 +1189,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
           "content-type": "application/json",
           cookie: sessionCookie,
           "x-csrf-token": csrfToken,
+          "idempotency-key": randomUUID(),
         },
         body: JSON.stringify({ content: "Yaz stajı kaç iş günü?" }),
       });
@@ -1226,6 +1232,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
             "content-type": "application/json",
             cookie: sessionCookie,
             "x-csrf-token": csrfToken,
+            "idempotency-key": randomUUID(),
             connection: "close",
           },
           body: JSON.stringify({ content: "Yaz stajı kaç iş günü?" }),
@@ -1283,6 +1290,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
           "content-type": "application/json",
           cookie: sessionCookie,
           "x-csrf-token": csrfToken,
+          "idempotency-key": randomUUID(),
           connection: "close",
         },
         body: JSON.stringify({ content: "Yaz stajı kaç iş günü?" }),

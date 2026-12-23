@@ -1,6 +1,13 @@
 import type { ServerResponse } from "node:http";
 
-export type ChatSseEventName = "meta" | "delta" | "citation" | "uncertainty" | "done" | "error";
+export type ChatSseEventName =
+  | "meta"
+  | "tool_status"
+  | "delta"
+  | "citation"
+  | "uncertainty"
+  | "done"
+  | "error";
 
 export function formatSseEvent(event: ChatSseEventName, payload: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;

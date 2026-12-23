@@ -54,13 +54,21 @@ export const TaskProfileSchema = Type.Object(
 );
 export type TaskProfile = Static<typeof TaskProfileSchema>;
 
+export type AiEndpointLocality = "mock" | "local" | "hosted";
+
+export interface AiCallOptions {
+  readonly signal?: AbortSignal;
+}
+
 export class AiPortError extends Error {
   readonly error: CommonError;
+  readonly execution: AiExecution | undefined;
 
-  constructor(error: CommonError) {
+  constructor(error: CommonError, execution?: AiExecution) {
     super(error.message);
     this.name = "AiPortError";
     this.error = error;
+    this.execution = execution;
   }
 }
 
@@ -68,9 +76,24 @@ export interface PortBase {
   readonly capabilities: CapabilityDeclaration;
 }
 
+export interface ChatToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly parametersSchema: Readonly<Record<string, unknown>>;
+}
+
+export interface ChatToolResultItem {
+  readonly toolName: string;
+  readonly status: "ok" | "unavailable" | "denied";
+  readonly summary: string;
+  readonly data?: Readonly<Record<string, unknown>>;
+}
+
 export interface ChatRequest {
   readonly prompt: string;
   readonly sources?: readonly { readonly id: string; readonly text: string }[];
+  readonly allowedTools?: readonly ChatToolDefinition[];
+  readonly toolResults?: readonly ChatToolResultItem[];
 }
 
 export interface ChatResult {
@@ -138,27 +161,27 @@ export interface OcrRequest {
 }
 
 export interface ChatCompletionPort extends PortBase {
-  complete(request: ChatRequest, profile: TaskProfile): Promise<ChatResult>;
+  complete(request: ChatRequest, profile: TaskProfile, options?: AiCallOptions): Promise<ChatResult>;
 }
 
 export interface StructuredExtractionPort extends PortBase {
-  extract(request: ExtractionRequest, profile: TaskProfile): Promise<StructuredExtractionResult>;
+  extract(request: ExtractionRequest, profile: TaskProfile, options?: AiCallOptions): Promise<StructuredExtractionResult>;
 }
 
 export interface VisionReviewPort extends PortBase {
-  review(request: VisionReviewRequest, profile: TaskProfile): Promise<VisionReviewResult>;
+  review(request: VisionReviewRequest, profile: TaskProfile, options?: AiCallOptions): Promise<VisionReviewResult>;
 }
 
 export interface EmbeddingPort extends PortBase {
-  embed(request: EmbeddingRequest, profile: TaskProfile): Promise<EmbeddingResult>;
+  embed(request: EmbeddingRequest, profile: TaskProfile, options?: AiCallOptions): Promise<EmbeddingResult>;
 }
 
 export interface RerankingPort extends PortBase {
-  rerank(request: RerankingRequest, profile: TaskProfile): Promise<RerankingResult>;
+  rerank(request: RerankingRequest, profile: TaskProfile, options?: AiCallOptions): Promise<RerankingResult>;
 }
 
 export interface OcrPort extends PortBase {
-  recognize(request: OcrRequest, profile: TaskProfile): Promise<TextExtractionResult>;
+  recognize(request: OcrRequest, profile: TaskProfile, options?: AiCallOptions): Promise<TextExtractionResult>;
 }
 
 export interface AiPorts {
@@ -173,4 +196,61 @@ export interface AiPorts {
 export function supportsTask(profile: TaskProfile, capabilities: CapabilityDeclaration): boolean {
   return capabilities.taskTypes.includes(profile.taskType) &&
     capabilities.taskTypes.includes(profile.requiredCapability);
+}
+
+export function assertTaskCapability(
+  profile: TaskProfile,
+  capabilities: CapabilityDeclaration,
+  requirements?: {
+    readonly toolCalls?: boolean;
+    readonly structuredOutput?: boolean;
+    readonly visionInput?: boolean;
+  },
+): void {
+  if (!supportsTask(profile, capabilities)) {
+    throw new AiPortError({
+      code: "invalid_input",
+      message: "Sağlayıcı istenen görev yeteneğini desteklemiyor.",
+      retryable: false,
+    });
+  }
+  if (requirements?.toolCalls === true && !capabilities.toolCalls) {
+    throw new AiPortError({
+      code: "invalid_input",
+      message: "Sağlayıcı araç çağrısı yeteneğini desteklemiyor.",
+      retryable: false,
+    });
+  }
+  if (requirements?.structuredOutput === true && !capabilities.structuredOutput) {
+    throw new AiPortError({
+      code: "invalid_input",
+      message: "Sağlayıcı yapılandırılmış çıktı yeteneğini desteklemiyor.",
+      retryable: false,
+    });
+  }
+  if (requirements?.visionInput === true && !capabilities.visionInput) {
+    throw new AiPortError({
+      code: "invalid_input",
+      message: "Sağlayıcı görsel girdi yeteneğini desteklemiyor.",
+      retryable: false,
+    });
+  }
+}
+
+export function assertDataTransferAllowed(profile: TaskProfile, locality: AiEndpointLocality): void {
+  if (locality !== "hosted") return;
+  if (!profile.allowExternalProcessing) {
+    throw new AiPortError({
+      code: "forbidden",
+      message: "Harici yapay zekâ sağlayıcısına veri aktarımı bu profilde kapalıdır.",
+      retryable: false,
+    });
+  }
+  if (profile.dataClass === "personal" || profile.dataClass === "confidential") {
+    throw new AiPortError({
+      code: "forbidden",
+      message: "Kişisel veya gizli veri açık izin olmadan harici sağlayıcıya aktarılamaz.",
+      retryable: false,
+    });
+  }
 }

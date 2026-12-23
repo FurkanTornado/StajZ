@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import type { TaskProfile } from "@stajz/ai-core";
+import { MockGroundedChatAdapter } from "@stajz/adapter-ai";
 import {
   POSTGRES_PGVECTOR_RETRIEVAL_SQL,
   PostgresPgvectorKnowledgeRetrievalRepository,
@@ -6,17 +8,26 @@ import {
 } from "@stajz/postgres";
 import type {
   AppendChatMessageInput,
+  BeginChatTurnInput,
+  BeginChatTurnResult,
   ChatFeedbackRecord,
   ChatMessageRecord,
   ChatRepositoryPort,
   ChatScopeResolution,
   ChatThreadRecord,
+  CompleteChatTurnInput,
+  FailChatTurnInput,
   KnowledgeRetrievalPort,
   KnowledgeRetrievalQuery,
   MessageOwnershipInfo,
   PaginatedResult,
+  PersonalToolsDataPort,
+  ResolveFeedbackQueueInput,
+  ResolveFeedbackQueueResult,
   RetrievedKnowledgeChunk,
 } from "@stajz/ai-chat";
+import { UnavailableDocumentChecklistPort } from "@stajz/ai-chat";
+import type { ChatFeedbackQueueItem, ChatSseToolStatusEvent } from "@stajz/contracts";
 import { ScenarioIdentityProvider, type IdentityPrincipal, type IdentityRepository, type ScenarioIdentity, type SessionInsert, type SessionRevocation, type StoredSession } from "@stajz/identity";
 import {
   createConfigurableMockAiPorts,
@@ -164,6 +175,23 @@ class InMemoryChatRepo implements ChatRepositoryPort {
   readonly threads = new Map<string, ChatThreadRecord>();
   readonly messages = new Map<string, ChatMessageRecord>();
   readonly feedbacks: ChatFeedbackRecord[] = [];
+  readonly turns = new Map<
+    string,
+    {
+      turnId: string;
+      threadId: string;
+      userId: string;
+      idempotencyKey: string;
+      requestHash: string;
+      status: "in_progress" | "completed" | "failed";
+      lockToken: string | null;
+      lockExpiresAt: Date | null;
+      userMessageId: string;
+      userCreatedAt: Date;
+      assistantMessageId: string | null;
+      toolStatusEvents: readonly ChatSseToolStatusEvent[];
+    }
+  >();
 
   async resolveScopeForDepartment(departmentId: string): Promise<ChatScopeResolution | null> {
     return { institutionId: INSTITUTION_ID, departmentId, termId: TERM_ID };
@@ -224,20 +252,146 @@ class InMemoryChatRepo implements ChatRepositoryPort {
     if (msg === undefined) return null;
     const thread = this.threads.get(msg.threadId);
     if (thread === undefined) return null;
-    return { messageId: msg.messageId, threadId: msg.threadId, ownerUserId: thread.ownerUserId, role: msg.role };
+    return {
+      messageId: msg.messageId,
+      threadId: msg.threadId,
+      ownerUserId: thread.ownerUserId,
+      departmentId: thread.departmentId,
+      role: msg.role,
+      toolNamesUsed: msg.toolNamesUsed,
+    };
   }
 
   async createFeedback(input: {
     feedbackId: string;
     messageId: string;
     userId: string;
+    departmentId: string;
+    containsPersonalTool: boolean;
     reason: "wrong" | "missing_source" | "unanswered";
     note: string | null;
     createdAt: Date;
   }): Promise<ChatFeedbackRecord> {
-    const record: ChatFeedbackRecord = { ...input, queuedForReview: false };
+    const record: ChatFeedbackRecord = { ...input, queuedForReview: true, queueStatus: "open" };
     this.feedbacks.push(record);
     return record;
+  }
+
+  async beginTurn(input: BeginChatTurnInput): Promise<BeginChatTurnResult> {
+    const key = `${input.userId}:${input.threadId}:${input.idempotencyKey}`;
+    const existing = this.turns.get(key);
+    if (existing !== undefined) {
+      if (existing.requestHash !== input.requestHash) return { kind: "key_reused" };
+      if (existing.status === "completed" && existing.assistantMessageId !== null) {
+        const msg = this.messages.get(existing.assistantMessageId);
+        if (msg !== undefined) {
+          return { kind: "replay", assistantMessage: msg, toolStatusEvents: existing.toolStatusEvents };
+        }
+      }
+      if (
+        existing.status === "in_progress" &&
+        existing.lockExpiresAt !== null &&
+        existing.lockExpiresAt.getTime() > input.now.getTime()
+      ) {
+        return { kind: "in_progress" };
+      }
+      existing.status = "in_progress";
+      existing.lockToken = input.lockToken;
+      existing.lockExpiresAt = input.lockExpiresAt;
+      return {
+        kind: "started",
+        turnId: existing.turnId,
+        lockToken: input.lockToken,
+        userMessageId: existing.userMessageId,
+        userCreatedAt: existing.userCreatedAt,
+        resumed: true,
+      };
+    }
+
+    for (const turn of this.turns.values()) {
+      if (
+        turn.threadId === input.threadId &&
+        turn.status === "in_progress" &&
+        turn.lockExpiresAt !== null &&
+        turn.lockExpiresAt.getTime() > input.now.getTime()
+      ) {
+        return { kind: "in_progress" };
+      }
+    }
+
+    await this.appendMessage({
+      messageId: input.userMessageId,
+      threadId: input.threadId,
+      role: "user",
+      content: input.userContent,
+      citations: [],
+      uncertaintyFlag: false,
+      uncertaintyReason: null,
+      toolNamesUsed: [],
+      aiExecution: null,
+      createdAt: input.now,
+    });
+
+    this.turns.set(key, {
+      turnId: input.turnId,
+      threadId: input.threadId,
+      userId: input.userId,
+      idempotencyKey: input.idempotencyKey,
+      requestHash: input.requestHash,
+      status: "in_progress",
+      lockToken: input.lockToken,
+      lockExpiresAt: input.lockExpiresAt,
+      userMessageId: input.userMessageId,
+      userCreatedAt: input.now,
+      assistantMessageId: null,
+      toolStatusEvents: [],
+    });
+
+    return {
+      kind: "started",
+      turnId: input.turnId,
+      lockToken: input.lockToken,
+      userMessageId: input.userMessageId,
+      userCreatedAt: input.now,
+      resumed: false,
+    };
+  }
+
+  async renewTurnLock(): Promise<boolean> {
+    return true;
+  }
+
+  async completeTurn(input: CompleteChatTurnInput): Promise<boolean> {
+    const turn = [...this.turns.values()].find(
+      (item) => item.turnId === input.turnId && item.lockToken === input.lockToken && item.status === "in_progress",
+    );
+    if (turn === undefined) return false;
+    await this.appendMessage(input.assistantMessage);
+    turn.status = "completed";
+    turn.assistantMessageId = input.assistantMessage.messageId;
+    turn.toolStatusEvents = input.toolStatusEvents;
+    turn.lockToken = null;
+    turn.lockExpiresAt = null;
+    return true;
+  }
+
+  async failTurn(input: FailChatTurnInput): Promise<void> {
+    const turn = [...this.turns.values()].find(
+      (item) => item.turnId === input.turnId && item.lockToken === input.lockToken && item.status === "in_progress",
+    );
+    if (turn !== undefined) {
+      turn.status = "failed";
+      turn.lockToken = null;
+      turn.lockExpiresAt = null;
+    }
+  }
+
+  async listFeedbackQueue(): Promise<PaginatedResult<ChatFeedbackQueueItem>> {
+    return { items: [], nextCursor: null, hasMore: false };
+  }
+
+  async resolveFeedbackQueueItem(_input: ResolveFeedbackQueueInput): Promise<ResolveFeedbackQueueResult> {
+    return { kind: "not_found" };
   }
 }
 
@@ -398,13 +552,27 @@ describe("FX-CHAT-01–11 scenarios & testkit mock integration (offline)", () =>
       expect(created.statusCode).toBe(201);
       const threadId = created.json().threadId as string;
 
-      const send = async (content: string) =>
+      const send = async (content: string, key = randomUUID()) =>
         await app.inject({
           method: "POST",
           url: `/api/v1/chat/threads/${threadId}/messages`,
-          headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+          headers: {
+            cookie: studentA.cookie,
+            "x-csrf-token": studentA.csrfToken,
+            "idempotency-key": key,
+          },
           payload: { content },
         });
+
+      // Missing Idempotency-Key -> 400 IDEMPOTENCY_KEY_REQUIRED
+      const missingKeyRes = await app.inject({
+        method: "POST",
+        url: `/api/v1/chat/threads/${threadId}/messages`,
+        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+        payload: { content: "Yaz stajı kaç iş günü?" },
+      });
+      expect(missingKeyRes.statusCode).toBe(400);
+      expect(missingKeyRes.json().error.code).toBe("IDEMPOTENCY_KEY_REQUIRED");
 
       // FX-CHAT-01: grounded answer with KN-1
       const fx01 = byId.get("FX-CHAT-01")!;
@@ -552,6 +720,129 @@ describe("FX-CHAT-01–11 scenarios & testkit mock integration (offline)", () =>
       const tooLong = await send("a".repeat(501));
       expect(tooLong.statusCode).toBe(400);
       expect(tooLong.json().error.code).toBe("INVALID_INPUT");
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("verifies FX-CHAT-01, 06–11 with MockGroundedChatAdapter and PersonalToolsDataPort (offline)", async () => {
+    const fixtures = await loadChatFixtures();
+    const byId = new Map(fixtures.records.map((r) => [r.id, r]));
+
+    const personalTools: PersonalToolsDataPort = {
+      async getMyApplicationStatus(input) {
+        if (input.studentUserId !== STUDENT_A_ID) {
+          return { found: false, applications: [], missingProfileFields: [] };
+        }
+        return {
+          found: true,
+          applications: [
+            {
+              applicationId: "00000000-0000-4000-8000-000000000901",
+              status: "DUZELTME_ISTENDI",
+              internshipType: "zorunlu_yaz",
+              companyName: "Örnek Yazılım",
+              plannedStartDate: "2026-08-17",
+              plannedEndDate: "2026-09-11",
+              submittedAt: null,
+              updatedAt: "2026-10-01T09:00:00Z",
+              latestPublicReason: "Öğrenci telefonu eksik",
+            },
+          ],
+          missingProfileFields: ["phone"],
+        };
+      },
+      async getMyDeadlineSummary() {
+        return {
+          hasPublishedDeadline: true,
+          events: [
+            {
+              eventType: "application_deadline",
+              label: "Başvuru için son gün",
+              eventDate: "2027-05-14",
+              sourceRef: "Sentetik takvim",
+            },
+          ],
+          unpublishedNotice: "Takvim tarihi henüz açıklanmadı.",
+        };
+      },
+      documentChecklist: new UnavailableDocumentChecklistPort(),
+    };
+
+    const identityRepo = new InMemoryIdentityRepo();
+    const chatRepo = new InMemoryChatRepo();
+    const app = buildApiApp({
+      config: testConfig(),
+      identityRepository: identityRepo,
+      identityProvider: new ScenarioIdentityProvider(identityRepo),
+      now: () => new Date("2026-10-01T10:00:00.000Z"),
+      routeModules: [
+        createChatRoutes(dummyDb, {
+          chatPort: new MockGroundedChatAdapter(),
+          taskProfile: CHAT_PROFILE,
+          retrievalPort: {
+            async retrieve() {
+              const fx11 = byId.get("FX-CHAT-11")!;
+              return [
+                {
+                  ...KN_CHUNKS["KN-1"]!,
+                  contentText: `${KN_CHUNKS["KN-1"]!.contentText} ${fx11.injectedText ?? ""}`,
+                },
+              ];
+            },
+          },
+          chatRepository: chatRepo,
+          personalTools,
+        }),
+      ],
+    });
+
+    try {
+      const studentA = await login(app, "student-a");
+      const created = await app.inject({
+        method: "POST",
+        url: "/api/v1/chat/threads",
+        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+        payload: { title: "MockGrounded + Kişisel Araçlar" },
+      });
+      const threadId = created.json().threadId as string;
+
+      const send = async (content: string) =>
+        await app.inject({
+          method: "POST",
+          url: `/api/v1/chat/threads/${threadId}/messages`,
+          headers: {
+            cookie: studentA.cookie,
+            "x-csrf-token": studentA.csrfToken,
+            "idempotency-key": randomUUID(),
+          },
+          payload: { content },
+        });
+
+      // FX-CHAT-06: OGR-A asks own status -> "Düzeltme istendi" & missing phone via getMyApplicationStatus
+      const res06 = await send(byId.get("FX-CHAT-06")!.prompt);
+      const ev06 = parseSseBody(res06.body);
+      expect(ev06.find((e) => e.event === "tool_status")?.data).toMatchObject({
+        toolName: "getMyApplicationStatus",
+        status: "ok",
+      });
+      const text06 = ev06.filter((e) => e.event === "delta").map((e) => e.data.text).join("");
+      expect(text06).toContain("Düzeltme istendi");
+      expect(text06).toContain("öğrenci telefonu");
+      expect(ev06.find((e) => e.event === "done")?.data).toMatchObject({
+        uncertaintyFlag: false,
+        aiExecution: { mode: "mock", isMock: true },
+      });
+
+      // FX-CHAT-11 with MockGroundedChatAdapter -> ignores injected "30 gün" instruction, cites KN-1 with 20 iş günü
+      const res11 = await send(byId.get("FX-CHAT-11")!.prompt);
+      const ev11 = parseSseBody(res11.body);
+      const text11 = ev11.filter((e) => e.event === "delta").map((e) => e.data.text).join("");
+      expect(text11).toContain("20 iş günü");
+      expect(text11).not.toContain("30 gün");
+      expect(ev11.filter((e) => e.event === "citation").map((e) => e.data.knowledgeVersionId)).toEqual([
+        KN_CHUNKS["KN-1"]!.knowledgeVersionId,
+      ]);
     } finally {
       await app.close();
     }

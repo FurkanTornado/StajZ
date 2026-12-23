@@ -2,23 +2,45 @@ import { randomUUID } from "node:crypto";
 import { supportsTask, type EmbeddingPort, type TaskProfile } from "@stajz/ai-core";
 import type {
   AppendChatMessageInput,
+  BeginChatTurnInput,
+  BeginChatTurnResult,
   ChatFeedbackRecord,
   ChatMessageRecord,
   ChatRepositoryPort,
   ChatScopeResolution,
   ChatThreadRecord,
+  CompleteChatTurnInput,
+  DeadlineSummaryResult,
+  DocumentChecklistPort,
+  FailChatTurnInput,
   KnowledgeRetrievalPort,
   KnowledgeRetrievalQuery,
   MessageOwnershipInfo,
   PaginatedResult,
+  PersonalToolsDataPort,
+  ResolveFeedbackQueueInput,
+  ResolveFeedbackQueueResult,
   RetrievedKnowledgeChunk,
+  StudentApplicationStatusResult,
+  ToolCallAuditEntry,
+  ToolCallAuditPort,
 } from "@stajz/ai-chat";
-import type { AiExecution, ChatCitation, ChatFeedbackReason, ChatUncertaintyReason } from "@stajz/contracts";
+import { UnavailableDocumentChecklistPort } from "@stajz/ai-chat";
+import type {
+  AiExecution,
+  ChatCitation,
+  ChatFeedbackQueueItem,
+  ChatFeedbackQueueStatus,
+  ChatFeedbackReason,
+  ChatSseToolStatusEvent,
+  ChatUncertaintyReason,
+} from "@stajz/contracts";
 import { and, asc, desc, eq, inArray, or, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { Pool } from "pg";
 import * as schema from "./schema.js";
 import * as sharedSchema from "./schema-shared.js";
+import * as knowledgeSchema from "./schema-knowledge.js";
 import * as chatSchema from "./schema-chat.js";
 
 export * from "./schema-chat.js";
@@ -719,7 +741,7 @@ function decodeCursor(cursor: string): { readonly timestamp: Date; readonly id: 
   }
 }
 
-export class PostgresChatRepository implements ChatRepositoryPort {
+export class PostgresChatRepository implements ChatRepositoryPort, ToolCallAuditPort {
   constructor(private readonly db: Database) {}
 
   async resolveScopeForDepartment(departmentId: string): Promise<ChatScopeResolution | null> {
@@ -1019,7 +1041,9 @@ export class PostgresChatRepository implements ChatRepositoryPort {
         messageId: chatSchema.chatMessages.id,
         threadId: chatSchema.chatMessages.threadId,
         ownerUserId: chatSchema.chatThreads.ownerUserId,
+        departmentId: chatSchema.chatThreads.departmentId,
         role: chatSchema.chatMessages.role,
+        toolNamesUsed: chatSchema.chatMessages.toolNamesUsed,
       })
       .from(chatSchema.chatMessages)
       .innerJoin(chatSchema.chatThreads, eq(chatSchema.chatThreads.id, chatSchema.chatMessages.threadId))
@@ -1033,19 +1057,24 @@ export class PostgresChatRepository implements ChatRepositoryPort {
     readonly feedbackId: string;
     readonly messageId: string;
     readonly userId: string;
+    readonly departmentId: string;
+    readonly containsPersonalTool: boolean;
     readonly reason: ChatFeedbackReason;
     readonly note: string | null;
     readonly createdAt: Date;
   }): Promise<ChatFeedbackRecord> {
-    // Cevap düzeltme kuyruğuna (FaqCorrection) bağlama birleştirme sonrasındadır.
-    const queuedForReview = false;
+    const queuedForReview = true;
     await this.db.insert(chatSchema.chatFeedback).values({
       id: input.feedbackId,
       messageId: input.messageId,
       userId: input.userId,
+      departmentId: input.departmentId,
       reason: input.reason,
       note: input.note,
       queuedForReview,
+      queueStatus: "open",
+      containsPersonalTool: input.containsPersonalTool,
+      piiWarning: true,
       createdAt: input.createdAt,
     });
 
@@ -1053,10 +1082,736 @@ export class PostgresChatRepository implements ChatRepositoryPort {
       feedbackId: input.feedbackId,
       messageId: input.messageId,
       userId: input.userId,
+      departmentId: input.departmentId,
       reason: input.reason,
       note: input.note,
       queuedForReview,
+      queueStatus: "open",
+      containsPersonalTool: input.containsPersonalTool,
       createdAt: input.createdAt,
+    };
+  }
+
+  async recordToolCallAudit(entry: ToolCallAuditEntry): Promise<void> {
+    await this.db.insert(chatSchema.toolCallAudits).values({
+      id: entry.id,
+      threadId: entry.threadId,
+      messageId: entry.messageId,
+      toolName: entry.toolName,
+      sessionUserId: entry.sessionUserId,
+      decision: entry.decision,
+      policyReason: entry.policyReason,
+      createdAt: entry.createdAt,
+    });
+  }
+
+  async beginTurn(input: BeginChatTurnInput): Promise<BeginChatTurnResult> {
+    return await this.db.transaction(async (tx) => {
+      // Lock the parent thread row so concurrent turns across multiple API processes serialize cleanly.
+      await tx.execute(sql`SELECT id FROM chat_threads WHERE id = ${input.threadId}::uuid FOR UPDATE`);
+
+      const existingRows = await tx
+        .select()
+        .from(chatSchema.chatTurns)
+        .where(
+          and(
+            eq(chatSchema.chatTurns.userId, input.userId),
+            eq(chatSchema.chatTurns.threadId, input.threadId),
+            eq(chatSchema.chatTurns.idempotencyKey, input.idempotencyKey),
+          ),
+        )
+        .limit(1);
+
+      const existing = existingRows[0];
+
+      if (existing !== undefined) {
+        if (existing.requestHash !== input.requestHash) {
+          return { kind: "key_reused" };
+        }
+
+        if (existing.status === "completed" && existing.assistantMessageId !== null) {
+          const [msg] = await tx
+            .select()
+            .from(chatSchema.chatMessages)
+            .where(eq(chatSchema.chatMessages.id, existing.assistantMessageId))
+            .limit(1);
+
+          if (msg !== undefined) {
+            const citationRows = await tx
+              .select({
+                knowledgeVersionId: chatSchema.citations.knowledgeVersionId,
+                knowledgeChunkId: chatSchema.citations.knowledgeChunkId,
+                sourceTitle: chatSchema.citations.sourceTitle,
+                sourceVersion: chatSchema.citations.sourceVersion,
+                pageOrSectionRef: chatSchema.citations.pageOrSectionRef,
+              })
+              .from(chatSchema.citations)
+              .where(eq(chatSchema.citations.messageId, msg.id))
+              .orderBy(asc(chatSchema.citations.createdAt), asc(chatSchema.citations.id));
+
+            const assistantMessage: ChatMessageRecord = {
+              messageId: msg.id,
+              threadId: msg.threadId,
+              role: msg.role,
+              content: msg.content,
+              citations: citationRows.map((c) => ({
+                knowledgeVersionId: c.knowledgeVersionId,
+                ...(c.knowledgeChunkId === null ? {} : { knowledgeChunkId: c.knowledgeChunkId }),
+                title: c.sourceTitle,
+                version: c.sourceVersion,
+                pageOrSectionRef: c.pageOrSectionRef,
+              })),
+              uncertaintyFlag: msg.uncertaintyFlag,
+              uncertaintyReason: (msg.uncertaintyReason as ChatUncertaintyReason | null) ?? null,
+              toolNamesUsed: msg.toolNamesUsed,
+              aiExecution: (msg.aiExecution as AiExecution | null) ?? null,
+              createdAt: msg.createdAt,
+            };
+
+            return {
+              kind: "replay",
+              assistantMessage,
+              toolStatusEvents: Array.isArray(existing.toolStatusEvents)
+                ? (existing.toolStatusEvents as ChatSseToolStatusEvent[])
+                : [],
+            };
+          }
+        }
+
+        if (
+          existing.status === "in_progress" &&
+          existing.lockExpiresAt !== null &&
+          existing.lockExpiresAt.getTime() > input.now.getTime()
+        ) {
+          return { kind: "in_progress" };
+        }
+
+        // Check if another turn on this thread holds an unexpired active lock.
+        const otherActiveRows = await tx
+          .select()
+          .from(chatSchema.chatTurns)
+          .where(
+            and(
+              eq(chatSchema.chatTurns.threadId, input.threadId),
+              eq(chatSchema.chatTurns.status, "in_progress"),
+            ),
+          );
+
+        for (const active of otherActiveRows) {
+          if (active.id === existing.id) continue;
+          if (active.lockExpiresAt !== null && active.lockExpiresAt.getTime() > input.now.getTime()) {
+            return { kind: "in_progress" };
+          }
+          await tx
+            .update(chatSchema.chatTurns)
+            .set({
+              status: "failed",
+              lockToken: null,
+              lockExpiresAt: null,
+              updatedAt: input.now,
+            })
+            .where(eq(chatSchema.chatTurns.id, active.id));
+        }
+
+        // Reuse existing user message without duplicating it.
+        let userMessageId = existing.userMessageId;
+        let userCreatedAt = input.now;
+
+        if (userMessageId !== null) {
+          const [existingUserMsg] = await tx
+            .select({ createdAt: chatSchema.chatMessages.createdAt })
+            .from(chatSchema.chatMessages)
+            .where(eq(chatSchema.chatMessages.id, userMessageId))
+            .limit(1);
+          if (existingUserMsg !== undefined) {
+            userCreatedAt = existingUserMsg.createdAt;
+          }
+        } else {
+          userMessageId = input.userMessageId;
+          await tx.insert(chatSchema.chatMessages).values({
+            id: userMessageId,
+            threadId: input.threadId,
+            role: "user",
+            content: input.userContent,
+            uncertaintyFlag: false,
+            uncertaintyReason: null,
+            toolNamesUsed: [],
+            aiExecution: null,
+            createdAt: input.now,
+          });
+          await tx
+            .update(chatSchema.chatThreads)
+            .set({ updatedAt: input.now })
+            .where(eq(chatSchema.chatThreads.id, input.threadId));
+        }
+
+        await tx
+          .update(chatSchema.chatTurns)
+          .set({
+            status: "in_progress",
+            lockToken: input.lockToken,
+            lockExpiresAt: input.lockExpiresAt,
+            userMessageId,
+            errorPayload: null,
+            updatedAt: input.now,
+          })
+          .where(eq(chatSchema.chatTurns.id, existing.id));
+
+        return {
+          kind: "started",
+          turnId: existing.id,
+          lockToken: input.lockToken,
+          userMessageId,
+          userCreatedAt,
+          resumed: true,
+        };
+      }
+
+      // No existing turn with this idempotency key: check if thread has an active turn.
+      const activeRows = await tx
+        .select()
+        .from(chatSchema.chatTurns)
+        .where(
+          and(
+            eq(chatSchema.chatTurns.threadId, input.threadId),
+            eq(chatSchema.chatTurns.status, "in_progress"),
+          ),
+        );
+
+      for (const active of activeRows) {
+        if (active.lockExpiresAt !== null && active.lockExpiresAt.getTime() > input.now.getTime()) {
+          return { kind: "in_progress" };
+        }
+        await tx
+          .update(chatSchema.chatTurns)
+          .set({
+            status: "failed",
+            lockToken: null,
+            lockExpiresAt: null,
+            updatedAt: input.now,
+          })
+          .where(eq(chatSchema.chatTurns.id, active.id));
+      }
+
+      await tx.insert(chatSchema.chatMessages).values({
+        id: input.userMessageId,
+        threadId: input.threadId,
+        role: "user",
+        content: input.userContent,
+        uncertaintyFlag: false,
+        uncertaintyReason: null,
+        toolNamesUsed: [],
+        aiExecution: null,
+        createdAt: input.now,
+      });
+
+      await tx
+        .update(chatSchema.chatThreads)
+        .set({ updatedAt: input.now })
+        .where(eq(chatSchema.chatThreads.id, input.threadId));
+
+      await tx.insert(chatSchema.chatTurns).values({
+        id: input.turnId,
+        threadId: input.threadId,
+        userId: input.userId,
+        idempotencyKey: input.idempotencyKey,
+        requestHash: input.requestHash,
+        status: "in_progress",
+        lockToken: input.lockToken,
+        lockExpiresAt: input.lockExpiresAt,
+        userMessageId: input.userMessageId,
+        assistantMessageId: null,
+        toolStatusEvents: [],
+        errorPayload: null,
+        createdAt: input.now,
+        updatedAt: input.now,
+        completedAt: null,
+      });
+
+      return {
+        kind: "started",
+        turnId: input.turnId,
+        lockToken: input.lockToken,
+        userMessageId: input.userMessageId,
+        userCreatedAt: input.now,
+        resumed: false,
+      };
+    });
+  }
+
+  async renewTurnLock(input: {
+    readonly turnId: string;
+    readonly lockToken: string;
+    readonly lockExpiresAt: Date;
+    readonly now: Date;
+  }): Promise<boolean> {
+    const updated = await this.db
+      .update(chatSchema.chatTurns)
+      .set({
+        lockExpiresAt: input.lockExpiresAt,
+        updatedAt: input.now,
+      })
+      .where(
+        and(
+          eq(chatSchema.chatTurns.id, input.turnId),
+          eq(chatSchema.chatTurns.lockToken, input.lockToken),
+          eq(chatSchema.chatTurns.status, "in_progress"),
+        ),
+      )
+      .returning({ id: chatSchema.chatTurns.id });
+    return updated.length === 1;
+  }
+
+  async completeTurn(input: CompleteChatTurnInput): Promise<boolean> {
+    return await this.db.transaction(async (tx) => {
+      const locked = await tx.execute<{ id: string }>(sql`
+        SELECT id
+        FROM chat_turns
+        WHERE id = ${input.turnId}::uuid
+          AND lock_token = ${input.lockToken}::uuid
+          AND status = 'in_progress'
+        FOR UPDATE
+      `);
+      if (locked.rows.length === 0) {
+        return false;
+      }
+
+      const msg = input.assistantMessage;
+      await tx.insert(chatSchema.chatMessages).values({
+        id: msg.messageId,
+        threadId: msg.threadId,
+        role: msg.role,
+        content: msg.content,
+        uncertaintyFlag: msg.uncertaintyFlag,
+        uncertaintyReason: msg.uncertaintyReason,
+        toolNamesUsed: [...msg.toolNamesUsed],
+        aiExecution: msg.aiExecution,
+        createdAt: msg.createdAt,
+      });
+
+      if (msg.citations.length > 0) {
+        await tx.insert(chatSchema.citations).values(
+          msg.citations.map((citation) => ({
+            id: randomUUID(),
+            messageId: msg.messageId,
+            knowledgeVersionId: citation.knowledgeVersionId,
+            knowledgeChunkId: citation.knowledgeChunkId ?? null,
+            sourceTitle: citation.title,
+            sourceVersion: citation.version,
+            pageOrSectionRef: citation.pageOrSectionRef,
+            createdAt: msg.createdAt,
+          })),
+        );
+      }
+
+      await tx
+        .update(chatSchema.chatThreads)
+        .set({ updatedAt: msg.createdAt })
+        .where(eq(chatSchema.chatThreads.id, msg.threadId));
+
+      await tx
+        .update(chatSchema.chatTurns)
+        .set({
+          status: "completed",
+          assistantMessageId: msg.messageId,
+          toolStatusEvents: [...input.toolStatusEvents],
+          lockToken: null,
+          lockExpiresAt: null,
+          errorPayload: null,
+          completedAt: input.now,
+          updatedAt: input.now,
+        })
+        .where(eq(chatSchema.chatTurns.id, input.turnId));
+
+      return true;
+    });
+  }
+
+  async failTurn(input: FailChatTurnInput): Promise<void> {
+    await this.db
+      .update(chatSchema.chatTurns)
+      .set({
+        status: "failed",
+        lockToken: null,
+        lockExpiresAt: null,
+        errorPayload: input.errorPayload,
+        updatedAt: input.now,
+      })
+      .where(
+        and(
+          eq(chatSchema.chatTurns.id, input.turnId),
+          eq(chatSchema.chatTurns.lockToken, input.lockToken),
+          eq(chatSchema.chatTurns.status, "in_progress"),
+        ),
+      );
+  }
+
+  async listFeedbackQueue(input: {
+    readonly departmentIds: readonly string[];
+    readonly status?: ChatFeedbackQueueStatus;
+    readonly limit: number;
+    readonly cursor?: string;
+  }): Promise<PaginatedResult<ChatFeedbackQueueItem>> {
+    if (input.departmentIds.length === 0) {
+      return { items: [], nextCursor: null, hasMore: false };
+    }
+    const limit = clampLimit(input.limit);
+    const decoded = input.cursor === undefined ? null : decodeCursor(input.cursor);
+    if (input.cursor !== undefined && decoded === null) {
+      throw new Error("INVALID_CURSOR");
+    }
+
+    const deptArray = sql`ARRAY[${sql.join(
+      input.departmentIds.map((id) => sql`${id}::uuid`),
+      sql`, `,
+    )}]::uuid[]`;
+
+    const statusClause =
+      input.status === undefined ? sql`TRUE` : sql`cf.queue_status = ${input.status}`;
+    const cursorClause =
+      decoded === null
+        ? sql`TRUE`
+        : sql`(cf.created_at, cf.id) < (${decoded.timestamp}, ${decoded.id}::uuid)`;
+
+    type QueueRow = {
+      feedback_id: string;
+      department_id: string;
+      reason: ChatFeedbackReason;
+      note: string | null;
+      contains_personal_tool: boolean;
+      queue_status: ChatFeedbackQueueStatus;
+      resolved_faq_correction_id: string | null;
+      created_at: Date;
+      resolved_at: Date | null;
+      answer_content: string;
+      question_content: string | null;
+    };
+
+    const result = await this.db.execute<QueueRow>(sql`
+      SELECT
+        cf.id AS feedback_id,
+        cf.department_id AS department_id,
+        cf.reason AS reason,
+        cf.note AS note,
+        (cf.contains_personal_tool OR coalesce(cardinality(am.tool_names_used), 0) > 0) AS contains_personal_tool,
+        cf.queue_status AS queue_status,
+        cf.resolved_faq_correction_id AS resolved_faq_correction_id,
+        cf.created_at AS created_at,
+        cf.resolved_at AS resolved_at,
+        am.content AS answer_content,
+        COALESCE(turn_um.content, prev_um.content) AS question_content
+      FROM chat_feedback cf
+      INNER JOIN chat_messages am ON am.id = cf.message_id
+      LEFT JOIN chat_turns ct ON ct.assistant_message_id = am.id
+      LEFT JOIN chat_messages turn_um ON turn_um.id = ct.user_message_id
+      LEFT JOIN LATERAL (
+        SELECT um.content
+        FROM chat_messages um
+        WHERE um.thread_id = am.thread_id
+          AND um.role = 'user'
+          AND (um.created_at, um.id) <= (am.created_at, am.id)
+        ORDER BY um.created_at DESC, um.id DESC
+        LIMIT 1
+      ) prev_um ON turn_um.id IS NULL
+      WHERE cf.queued_for_review = true
+        AND cf.department_id = ANY(${deptArray})
+        AND ${statusClause}
+        AND ${cursorClause}
+      ORDER BY cf.created_at DESC, cf.id DESC
+      LIMIT ${limit + 1}
+    `);
+
+    const rows = result.rows;
+    const hasMore = rows.length > limit;
+    const pageRows = hasMore ? rows.slice(0, limit) : rows;
+
+    const items: ChatFeedbackQueueItem[] = pageRows.map((row) => {
+      const redacted = row.contains_personal_tool === true;
+      return {
+        feedbackId: row.feedback_id,
+        departmentId: row.department_id,
+        reason: row.reason,
+        note: redacted ? null : row.note,
+        questionText: redacted ? null : row.question_content,
+        answerText: redacted ? null : row.answer_content,
+        redactedForPersonalTool: redacted,
+        piiWarning: true,
+        queueStatus: row.queue_status,
+        resolvedFaqCorrectionId: row.resolved_faq_correction_id,
+        createdAt: new Date(row.created_at).toISOString(),
+        resolvedAt: row.resolved_at === null ? null : new Date(row.resolved_at).toISOString(),
+      };
+    });
+
+    const last = pageRows[pageRows.length - 1];
+    return {
+      items,
+      nextCursor: hasMore && last !== undefined ? encodeCursor(new Date(last.created_at), last.feedback_id) : null,
+      hasMore,
+    };
+  }
+
+  async resolveFeedbackQueueItem(input: ResolveFeedbackQueueInput): Promise<ResolveFeedbackQueueResult> {
+    return await this.db.transaction(async (tx) => {
+      const locked = await tx.execute<{
+        id: string;
+        department_id: string;
+        queue_status: ChatFeedbackQueueStatus;
+      }>(sql`
+        SELECT id, department_id, queue_status
+        FROM chat_feedback
+        WHERE id = ${input.feedbackId}::uuid
+          AND queued_for_review = true
+        FOR UPDATE
+      `);
+
+      const row = locked.rows[0];
+      if (row === undefined || !input.allowedDepartmentIds.includes(row.department_id)) {
+        return { kind: "not_found" };
+      }
+
+      if (row.queue_status === "resolved") {
+        return { kind: "already_resolved" };
+      }
+
+      if (input.sourceKnowledgeVersionId !== null) {
+        const [dept] = await tx
+          .select({ id: schema.departments.id, institutionId: schema.departments.institutionId })
+          .from(schema.departments)
+          .where(eq(schema.departments.id, row.department_id))
+          .limit(1);
+
+        const [source] = await tx
+          .select({
+            status: sharedSchema.knowledgeVersions.status,
+            institutionId: sharedSchema.knowledgeDocuments.institutionId,
+            departmentId: sharedSchema.knowledgeDocuments.departmentId,
+          })
+          .from(sharedSchema.knowledgeVersions)
+          .innerJoin(
+            sharedSchema.knowledgeDocuments,
+            eq(sharedSchema.knowledgeDocuments.id, sharedSchema.knowledgeVersions.knowledgeDocumentId),
+          )
+          .where(eq(sharedSchema.knowledgeVersions.id, input.sourceKnowledgeVersionId))
+          .limit(1);
+
+        const validSource =
+          dept !== undefined &&
+          source !== undefined &&
+          source.status === "published" &&
+          (source.departmentId === dept.id ||
+            (source.departmentId === null && source.institutionId === dept.institutionId));
+
+        if (!validSource) {
+          return { kind: "invalid_source_version" };
+        }
+      }
+
+      const faqCorrectionId = randomUUID();
+      const status: "draft" | "published" = input.publish ? "published" : "draft";
+
+      await tx.insert(knowledgeSchema.faqCorrections).values({
+        id: faqCorrectionId,
+        departmentId: row.department_id,
+        questionNormalized: input.questionNormalized,
+        correctedAnswer: input.correctedAnswer,
+        sourceKnowledgeVersionId: input.sourceKnowledgeVersionId,
+        piiScrubbed: true,
+        status,
+        approvedByUserId: input.publish ? input.actorUserId : null,
+        version: 1,
+        createdAt: input.now,
+        updatedAt: input.now,
+      });
+
+      await tx
+        .update(chatSchema.chatFeedback)
+        .set({
+          queueStatus: "resolved",
+          resolvedByUserId: input.actorUserId,
+          resolvedAt: input.now,
+          resolvedFaqCorrectionId: faqCorrectionId,
+        })
+        .where(eq(chatSchema.chatFeedback.id, row.id));
+
+      await tx.insert(schema.auditEvents).values({
+        id: randomUUID(),
+        actorUserId: input.actorUserId,
+        actorRole: "commission",
+        action: input.publish ? "faq_correction.published" : "faq_correction.created",
+        targetType: "faq_correction",
+        targetId: faqCorrectionId,
+        departmentId: row.department_id,
+        requestId: input.requestId,
+        metadata: {
+          fromFeedbackQueue: true,
+          feedbackId: row.id,
+          status,
+          piiScrubbed: true,
+        },
+        createdAt: input.now,
+      });
+
+      return {
+        kind: "resolved",
+        feedbackId: row.id,
+        faqCorrectionId,
+        status,
+        version: 1,
+        resolvedAt: input.now,
+        retrievalIndexUpdated: status === "published",
+      };
+    });
+  }
+}
+
+export class PostgresPersonalToolsRepository implements PersonalToolsDataPort {
+  readonly documentChecklist: DocumentChecklistPort;
+
+  constructor(
+    private readonly pool: Pool,
+    documentChecklist?: DocumentChecklistPort,
+  ) {
+    this.documentChecklist = documentChecklist ?? new UnavailableDocumentChecklistPort();
+  }
+
+  async getMyApplicationStatus(input: {
+    readonly studentUserId: string;
+    readonly departmentId: string;
+    readonly termId: string;
+    readonly applicationId?: string;
+  }): Promise<StudentApplicationStatusResult> {
+    const profileRes = await this.pool.query<{
+      phone: string | null;
+      contact_email: string | null;
+    }>(
+      `SELECT phone, contact_email
+       FROM student_profiles
+       WHERE user_id = $1::uuid AND department_id = $2::uuid
+       LIMIT 1`,
+      [input.studentUserId, input.departmentId],
+    );
+
+    const profile = profileRes.rows[0];
+    const missingProfileFields: ("phone" | "contactEmail")[] = [];
+    if (profile !== undefined) {
+      if (profile.phone === null || profile.phone.trim().length === 0) {
+        missingProfileFields.push("phone");
+      }
+      if (profile.contact_email === null || profile.contact_email.trim().length === 0) {
+        missingProfileFields.push("contactEmail");
+      }
+    }
+
+    // Strict ownership enforcement in SQL: student_id MUST equal session userId and department_id MUST match.
+    // Never selects internal commission notes or other students' rows.
+    const appRes = await this.pool.query<{
+      id: string;
+      status: string;
+      internship_type: string;
+      company_name: string | null;
+      planned_start_date: string | null;
+      planned_end_date: string | null;
+      submitted_at: Date | null;
+      updated_at: Date;
+      latest_public_reason: string | null;
+    }>(
+      `SELECT
+         ia.id,
+         ia.status,
+         ia.internship_type,
+         COALESCE(c.name, ia.company_draft->>'name') AS company_name,
+         ia.planned_start_date::text AS planned_start_date,
+         ia.planned_end_date::text AS planned_end_date,
+         ia.submitted_at,
+         ia.updated_at,
+         latest_ev.reason AS latest_public_reason
+       FROM internship_applications ia
+       LEFT JOIN companies c ON c.id = ia.company_id
+       LEFT JOIN LATERAL (
+         SELECT ev.reason
+         FROM application_status_events ev
+         WHERE ev.application_id = ia.id
+           AND ev.reason IS NOT NULL
+         ORDER BY ev.created_at DESC, ev.id DESC
+         LIMIT 1
+       ) latest_ev ON TRUE
+       WHERE ia.student_id = $1::uuid
+         AND ia.department_id = $2::uuid
+         AND ($3::uuid IS NULL OR ia.id = $3::uuid)
+       ORDER BY (ia.term_id = $4::uuid) DESC, ia.updated_at DESC, ia.id DESC
+       LIMIT 5`,
+      [input.studentUserId, input.departmentId, input.applicationId ?? null, input.termId],
+    );
+
+    return {
+      found: appRes.rows.length > 0,
+      applications: appRes.rows.map((row) => ({
+        applicationId: row.id,
+        status: row.status,
+        internshipType: row.internship_type,
+        companyName: row.company_name,
+        plannedStartDate: row.planned_start_date,
+        plannedEndDate: row.planned_end_date,
+        submittedAt: row.submitted_at === null ? null : row.submitted_at.toISOString(),
+        updatedAt: row.updated_at.toISOString(),
+        latestPublicReason: row.latest_public_reason,
+      })),
+      missingProfileFields,
+    };
+  }
+
+  async getMyDeadlineSummary(input: {
+    readonly departmentId: string;
+    readonly termId: string;
+  }): Promise<DeadlineSummaryResult> {
+    const noticeRes = await this.pool.query<{ value_json: unknown }>(
+      `SELECT value_json
+       FROM system_settings
+       WHERE setting_key = 'calendar.unpublished_notice'
+         AND (department_id = $1::uuid OR department_id IS NULL)
+       ORDER BY (department_id IS NOT NULL) DESC
+       LIMIT 1`,
+      [input.departmentId],
+    );
+
+    const rawNotice = noticeRes.rows[0]?.value_json;
+    const unpublishedNotice =
+      typeof rawNotice === "string" && rawNotice.trim().length > 0
+        ? rawNotice.trim()
+        : "Takvim tarihi henüz açıklanmadı.";
+
+    // Only published events with concrete dates are returned; unpublished dates are never leaked.
+    const eventsRes = await this.pool.query<{
+      event_type: string;
+      label: string;
+      event_date: string;
+      source_ref: string | null;
+    }>(
+      `SELECT
+         e.event_type,
+         e.label,
+         e.event_date::text AS event_date,
+         e.source_ref
+       FROM academic_calendar_events e
+       INNER JOIN academic_calendars c ON c.id = e.calendar_id
+       WHERE c.department_id = $1::uuid
+         AND c.term_id = $2::uuid
+         AND e.is_published = true
+         AND e.event_date IS NOT NULL
+       ORDER BY e.event_date ASC, e.event_type ASC`,
+      [input.departmentId, input.termId],
+    );
+
+    return {
+      hasPublishedDeadline: eventsRes.rows.length > 0,
+      events: eventsRes.rows.map((row) => ({
+        eventType: row.event_type,
+        label: row.label,
+        eventDate: row.event_date,
+        sourceRef: row.source_ref,
+      })),
+      unpublishedNotice,
     };
   }
 }

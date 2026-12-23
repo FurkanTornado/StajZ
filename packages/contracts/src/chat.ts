@@ -191,3 +191,85 @@ export const ChatSseErrorEventSchema = Type.Object(
   { additionalProperties: false },
 );
 export type ChatSseErrorEvent = Static<typeof ChatSseErrorEventSchema>;
+
+export const ChatToolStatusSchema = Type.Union([
+  Type.Literal("ok"),
+  Type.Literal("unavailable"),
+  Type.Literal("denied"),
+]);
+export type ChatToolStatus = Static<typeof ChatToolStatusSchema>;
+
+export const ChatSseToolStatusEventSchema = Type.Object(
+  {
+    toolName: Type.String({ minLength: 1 }),
+    status: ChatToolStatusSchema,
+    reasonCode: Type.String({ minLength: 1 }),
+  },
+  { additionalProperties: false },
+);
+export type ChatSseToolStatusEvent = Static<typeof ChatSseToolStatusEventSchema>;
+
+export const ChatFeedbackQueueStatusSchema = Type.Union([
+  Type.Literal("open"),
+  Type.Literal("resolved"),
+]);
+export type ChatFeedbackQueueStatus = Static<typeof ChatFeedbackQueueStatusSchema>;
+
+const CHAT_UUID_PATTERN = "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$";
+const ChatUuidSchema = Type.String({ pattern: CHAT_UUID_PATTERN });
+
+export const ChatFeedbackQueueItemSchema = Type.Object(
+  {
+    feedbackId: ChatUuidSchema,
+    departmentId: ChatUuidSchema,
+    reason: ChatFeedbackReasonSchema,
+    note: Type.Union([Type.String(), Type.Null()]),
+    questionText: Type.Union([Type.String(), Type.Null()]),
+    answerText: Type.Union([Type.String(), Type.Null()]),
+    redactedForPersonalTool: Type.Boolean(),
+    piiWarning: Type.Literal(true),
+    queueStatus: ChatFeedbackQueueStatusSchema,
+    resolvedFaqCorrectionId: Type.Union([ChatUuidSchema, Type.Null()]),
+    createdAt: Type.String({ minLength: 1 }),
+    resolvedAt: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+  },
+  { additionalProperties: false },
+);
+export type ChatFeedbackQueueItem = Static<typeof ChatFeedbackQueueItemSchema>;
+
+export const ChatFeedbackQueueListResponseSchema = Type.Object(
+  {
+    items: Type.Array(ChatFeedbackQueueItemSchema),
+    nextCursor: Type.Union([Type.String({ minLength: 1 }), Type.Null()]),
+    hasMore: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+export type ChatFeedbackQueueListResponse = Static<typeof ChatFeedbackQueueListResponseSchema>;
+
+export const ResolveChatFeedbackQueueBodySchema = Type.Object(
+  {
+    questionNormalized: Type.String({ minLength: 1, maxLength: 1000 }),
+    correctedAnswer: Type.String({ minLength: 1, maxLength: 4000 }),
+    sourceKnowledgeVersionId: Type.Optional(Type.Union([ChatUuidSchema, Type.Null()])),
+    piiScrubbed: Type.Boolean(),
+    publish: Type.Optional(Type.Boolean()),
+  },
+  { additionalProperties: false },
+);
+export type ResolveChatFeedbackQueueBody = Static<typeof ResolveChatFeedbackQueueBodySchema>;
+
+export const ResolveChatFeedbackQueueResponseSchema = Type.Object(
+  {
+    feedbackId: ChatUuidSchema,
+    queueStatus: Type.Literal("resolved"),
+    faqCorrectionId: ChatUuidSchema,
+    status: Type.Union([Type.Literal("draft"), Type.Literal("published")]),
+    piiScrubbed: Type.Literal(true),
+    version: Type.Integer({ minimum: 1 }),
+    resolvedAt: Type.String({ minLength: 1 }),
+    retrievalIndexUpdated: Type.Boolean(),
+  },
+  { additionalProperties: false },
+);
+export type ResolveChatFeedbackQueueResponse = Static<typeof ResolveChatFeedbackQueueResponseSchema>;

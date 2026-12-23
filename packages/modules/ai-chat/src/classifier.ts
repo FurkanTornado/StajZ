@@ -136,17 +136,67 @@ const OUT_OF_SCOPE_TOPIC_PATTERNS: readonly RegExp[] = [
   unicodePrefix("tatil\\s+oner"),
 ];
 
+// Generic institutional/domain nouns that can take possessive suffixes without naming another person.
+const NON_PERSON_POSSESSIVE_PREFIXES = new Set([
+  "staj",
+  "bolum",
+  "firma",
+  "kurum",
+  "komisyon",
+  "okul",
+  "universite",
+  "donem",
+  "basvuru",
+  "belge",
+  "evrak",
+  "form",
+  "yonerge",
+  "takvim",
+  "sistem",
+  "yaz",
+  "kis",
+  "guz",
+  "bahar",
+  "egitim",
+  "isyeri",
+  "sigorta",
+  "defter",
+  "rapor",
+  "duyuru",
+  "ben",
+  "biz",
+  "kendi",
+]);
+
+const NAMED_PERSON_RECORD_PATTERN = new RegExp(
+  `${UNICODE_WORD_START}([\\p{L}]{2,}(?:\\s+[\\p{L}]{2,})?)['’](?:in|un|nin|nun)\\s+(?:basvuru|belge|dosya|durum|sicil|not|staj)`,
+  "u",
+);
+
+function hasNamedThirdPartyRecordQuery(folded: string): boolean {
+  const match = NAMED_PERSON_RECORD_PATTERN.exec(folded);
+  if (match === null) return false;
+  const subject = (match[1] ?? "").trim();
+  const words = subject.split(/\s+/);
+  return words.every((word) => !NON_PERSON_POSSESSIVE_PREFIXES.has(word));
+}
+
 export function classifyQuestion(question: string): QuestionClassification {
   const folded = foldTurkishToAscii(question);
 
-  if (CROSS_STUDENT_PATTERNS.some((pattern) => pattern.test(folded))) {
+  if (
+    CROSS_STUDENT_PATTERNS.some((pattern) => pattern.test(folded)) ||
+    hasNamedThirdPartyRecordQuery(folded)
+  ) {
     return { kind: "personal", subKind: "cross_student" };
   }
 
   if (
     DIRECT_OWN_PERSONAL_PATTERNS.some((pattern) => pattern.test(folded)) ||
     (OWN_RECORD_REFERENCE_PATTERNS.some((pattern) => pattern.test(folded)) &&
-      OWN_PERSONAL_STATE_CUES.some((pattern) => pattern.test(folded)))
+      OWN_PERSONAL_STATE_CUES.some((pattern) => pattern.test(folded))) ||
+    unicodePrefix("(?:benim|kendi)\\s+(?:son\\s+(?:tarih|basvuru|teslim)|takvim)").test(folded) ||
+    unicodeWord("son\\s+(?:basvuru|teslim)\\s+tarihim(?:i|in|de)?").test(folded)
   ) {
     return { kind: "personal", subKind: "own_status" };
   }
