@@ -63,6 +63,20 @@ export function buildApiApp(dependencies: ApiDependencies) {
     }, "http_response");
   });
 
+  app.addHook("preValidation", async (request) => {
+    if (
+      containsNullByte(request.body) ||
+      containsNullByte(request.query) ||
+      containsNullByte(request.params)
+    ) {
+      throw new HttpFailure(
+        400,
+        { code: "invalid_input", message: "İstek alanları geçersiz.", retryable: false },
+        "INVALID_INPUT",
+      );
+    }
+  });
+
   app.setErrorHandler((error: FastifyError, request, reply) => {
     if (error instanceof HttpFailure || error instanceof IdentityFailure) {
       const code = error instanceof HttpFailure && error.publicCode !== undefined
@@ -233,6 +247,18 @@ function verifyAnonymousCsrf(cookieToken: string | undefined, headerToken: strin
   if (cookieBytes.length !== headerBytes.length || !timingSafeEqual(cookieBytes, headerBytes)) {
     throw new HttpFailure(403, { code: "csrf_failed", message: "İstek güvenlik doğrulamasından geçmedi.", retryable: false });
   }
+}
+
+function containsNullByte(value: unknown): boolean {
+  if (typeof value === "string") return value.includes("\u0000");
+  if (Buffer.isBuffer(value)) return value.includes(0);
+  if (Array.isArray(value)) return value.some(containsNullByte);
+  if (value !== null && typeof value === "object") {
+    for (const [key, nested] of Object.entries(value)) {
+      if (key.includes("\u0000") || containsNullByte(nested)) return true;
+    }
+  }
+  return false;
 }
 
 function currentTime(dependencies: ApiDependencies): Date {

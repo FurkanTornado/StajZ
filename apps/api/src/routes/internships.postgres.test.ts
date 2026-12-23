@@ -65,6 +65,12 @@ suite("başvuru API ve PostgreSQL", () => {
       expect((await inject("PATCH","/students/me/profile",headers(a),{expectedVersion:profileVersion,phone:"0000000000"})).statusCode).toBe(200);
       expect((await inject("PATCH","/students/me/profile",headers(a),{expectedVersion:profileVersion,phone:null})).json().error.code).toBe("VERSION_CONFLICT");
       expect((await inject("PATCH","/students/me/profile",headers(a),{expectedVersion:profileVersion+1,departmentId:"x"})).statusCode).toBe(400);
+      const profileNul = await inject("PATCH", "/students/me/profile", headers(a), { expectedVersion: profileVersion + 1, phone: "0555\u0000123" });
+      expect(profileNul.statusCode).toBe(400);
+      expect(profileNul.json().error.code).toBe("INVALID_INPUT");
+      const appNul = await inject("POST", "/applications", headers(a, randomUUID()), { ...input, companyDraft: { name: "Firma\u0000A" } });
+      expect(appNul.statusCode).toBe(400);
+      expect(appNul.json().error.code).toBe("INVALID_INPUT");
       const key = randomUUID();
       expect((await inject("POST","/applications",{cookie:a.cookie},input)).statusCode).toBe(403);
       expect((await inject("POST","/applications",{...headers(a,key),origin:"https://other.example"},input)).statusCode).toBe(403);

@@ -917,6 +917,25 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
       });
       expect(parseSseBody(oosRes.body).find((e) => e.event === "uncertainty")?.data.reason).toBe("out_of_scope");
 
+      // NUL byte in chat thread/message payload returns 400 INVALID_INPUT (never 500)
+      const nulThread = await app.inject({
+        method: "POST",
+        url: "/api/v1/chat/threads",
+        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+        payload: { title: "Başlık\u0000test" },
+      });
+      expect(nulThread.statusCode).toBe(400);
+      expect(nulThread.json().error.code).toBe("INVALID_INPUT");
+
+      const nulMsg = await app.inject({
+        method: "POST",
+        url: `/api/v1/chat/threads/${threadId}/messages`,
+        headers: { cookie: studentA.cookie, "x-csrf-token": studentA.csrfToken },
+        payload: { content: "Staj\u0000kaç gün?" },
+      });
+      expect(nulMsg.statusCode).toBe(400);
+      expect(nulMsg.json().error.code).toBe("INVALID_INPUT");
+
       // Bad mock returning fabricated source ID must NOT reach user as delta
       mock.selectScenario(null); // default testkit mock returns sourceIds: ["source-1"]
       const badMockRes = await app.inject({

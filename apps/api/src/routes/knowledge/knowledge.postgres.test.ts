@@ -1775,6 +1775,35 @@ postgresSuite("knowledge, calendar, faq-corrections, and admin routes with Postg
       expect(calRes.statusCode).toBe(200);
       expect(calRes.json().unpublishedNotice).toBe(customNotice);
       expect(calRes.body).not.toContain("2027-06-21");
+
+      // NUL byte rejection across knowledge/FAQ endpoints (body, query, params)
+      const faqNul = await harness.app.inject({
+        method: "POST",
+        url: "/api/v1/knowledge/faq-corrections",
+        headers: authHeaders(admin),
+        payload: {
+          departmentId: DEPT_A,
+          questionNormalized: "Soru\u0000metni",
+          correctedAnswer: "Düzeltilmiş cevap",
+          piiScrubbed: false,
+        },
+      });
+      expect(faqNul.statusCode).toBe(400);
+      expect(faqNul.json().error.code).toBe("INVALID_INPUT");
+
+      const queryNul = await harness.app.inject({
+        method: "GET",
+        url: "/api/v1/knowledge/documents?docType=guide%00line",
+      });
+      expect(queryNul.statusCode).toBe(400);
+      expect(queryNul.json().error.code).toBe("INVALID_INPUT");
+
+      const paramNul = await harness.app.inject({
+        method: "GET",
+        url: "/api/v1/knowledge/documents/00000000%00",
+      });
+      expect(paramNul.statusCode).toBe(400);
+      expect(paramNul.json().error.code).toBe("INVALID_INPUT");
     } finally {
       await harness.close();
     }

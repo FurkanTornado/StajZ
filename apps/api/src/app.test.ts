@@ -241,4 +241,66 @@ describe("G06 identity HTTP foundation", () => {
     expect(output).not.toContain("student-a");
     expect(output).not.toContain(cookieFrom(login.headers).split("=", 2)[1]);
   });
+
+  it("rejects NUL bytes in body (including nested objects/arrays), query, and params with 400 INVALID_INPUT without altering auth or CSRF", async () => {
+    const repository = new MemoryIdentityRepository();
+    const app = buildApiApp({
+      config: makeConfig(),
+      identityRepository: repository,
+      identityProvider: providerFor(repository),
+      routeModules: [
+        (scope) => {
+          scope.post("/api/v1/test-nul/:itemId", async () => ({ ok: true }));
+          scope.get("/api/v1/test-nul/:itemId", async () => ({ ok: true }));
+        },
+      ],
+    });
+    try {
+      const loginNul = await loginWithCsrf(app, { accountHandle: "student-a\u0000" });
+      expect(loginNul.statusCode).toBe(400);
+      expect(Value.Check(ApiErrorResponseSchema, loginNul.json())).toBe(true);
+      expect(loginNul.json().error.code).toBe("INVALID_INPUT");
+
+      const nestedObj = await app.inject({
+        method: "POST",
+        url: "/api/v1/test-nul/ok",
+        payload: { outer: { inner: "abc\u0000def" } },
+      });
+      expect(nestedObj.statusCode).toBe(400);
+      expect(nestedObj.json().error.code).toBe("INVALID_INPUT");
+
+      const nestedArr = await app.inject({
+        method: "POST",
+        url: "/api/v1/test-nul/ok",
+        payload: { list: ["clean", { text: "bad\u0000text" }] },
+      });
+      expect(nestedArr.statusCode).toBe(400);
+      expect(nestedArr.json().error.code).toBe("INVALID_INPUT");
+
+      const queryNul = await app.inject({
+        method: "GET",
+        url: "/api/v1/test-nul/ok?filter=abc%00def",
+      });
+      expect(queryNul.statusCode).toBe(400);
+      expect(queryNul.json().error.code).toBe("INVALID_INPUT");
+
+      const paramNul = await app.inject({
+        method: "GET",
+        url: "/api/v1/test-nul/item%00id",
+      });
+      expect(paramNul.statusCode).toBe(400);
+      expect(paramNul.json().error.code).toBe("INVALID_INPUT");
+
+      // Normal auth and CSRF behavior remains intact
+      const missingCsrf = await app.inject({ method: "POST", url: "/api/v1/auth/login", payload: { accountHandle: "student-a" } });
+      expect(missingCsrf.statusCode).toBe(403);
+      expect(missingCsrf.json().error.code).toBe("CSRF_FAILED");
+
+      const unauth = await app.inject({ method: "GET", url: "/api/v1/auth/me" });
+      expect(unauth.statusCode).toBe(401);
+      expect(unauth.json().error.code).toBe("UNAUTHENTICATED");
+    } finally {
+      await app.close();
+    }
+  });
 });
