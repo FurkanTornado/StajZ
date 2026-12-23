@@ -12,7 +12,7 @@ function appRow(r: Row): Application {
     status: r.status as ApplicationStatus, version: r.version, company: r.company_draft as CompanyDraft | null,
     plannedStartDate: r.planned_start_date, plannedEndDate: r.planned_end_date,
     createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
-    submittedAt: iso(r.submitted_at), cancelledAt: iso(r.cancelled_at) };
+    submittedAt: iso(r.submitted_at), cancelledAt: iso(r.cancelled_at), aiWarningAcknowledgedAt: iso(r.ai_warning_acknowledged_at) };
 }
 function page<T extends { id: string }>(rows: T[], limit: number): Page<T> {
   const hasMore = rows.length > limit;
@@ -88,8 +88,8 @@ export class PostgresInternshipsTransaction implements InternshipsTransaction {
   async updateApplication(a: Application, expected: number) {
     const companyId = await this.companyId(a.company);
     const result = await this.client.query(`UPDATE internship_applications SET company_id=$2,company_draft=$3,status=$4,
-      version=$5,planned_start_date=$6,planned_end_date=$7,updated_at=$8,submitted_at=$9,cancelled_at=$10
-      WHERE id=$1 AND version=$11`, [a.id,companyId,a.company,a.status,a.version,a.plannedStartDate,a.plannedEndDate,a.updatedAt,a.submittedAt,a.cancelledAt,expected]);
+      version=$5,planned_start_date=$6,planned_end_date=$7,updated_at=$8,submitted_at=$9,cancelled_at=$10,ai_warning_acknowledged_at=$11
+      WHERE id=$1 AND version=$12`, [a.id,companyId,a.company,a.status,a.version,a.plannedStartDate,a.plannedEndDate,a.updatedAt,a.submittedAt,a.cancelledAt,a.aiWarningAcknowledgedAt,expected]);
     return result.rowCount === 1;
   }
   async event(e: EventInput) {

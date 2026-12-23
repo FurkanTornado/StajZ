@@ -52,6 +52,7 @@ export type Application = {
   policyVersionId: string; ruleSetVersionId: string; status: ApplicationStatus; version: number;
   company: CompanyDraft | null; plannedStartDate: string | null; plannedEndDate: string | null;
   createdAt: string; updatedAt: string; submittedAt: string | null; cancelledAt: string | null;
+  aiWarningAcknowledgedAt: string | null;
 };
 export type StatusEvent = {
   id: string; transitionId: string; fromStatus: ApplicationStatus | null; toStatus: ApplicationStatus;

@@ -31,6 +31,27 @@ function fixture(evidence = ready) {
 const input = { termId:"term", internshipType:"summer", companyDraft:{name:"Sentetik Firma"},
   plannedStartDate:"2027-07-01", plannedEndDate:"2027-07-30" };
 describe("başvuru durumları", () => {
+  it("PostgreSQL için sıfır yılı reddeder", async () => {
+    const f = fixture();
+    await expect(f.service.create(f.tx,actor,{...input,plannedStartDate:"0000-01-01"}))
+      .rejects.toMatchObject({status:422,code:"INVALID_FIELDS",fields:["plannedStartDate"]});
+  });
+  it("profili tanımlanmamış öğrenciye ayrı hata verir", async () => {
+    const f = fixture();
+    await expect(f.service.profile(f.tx,{...actor,userId:"missing"}))
+      .rejects.toMatchObject({status:404,code:"STUDENT_PROFILE_MISSING"});
+  });
+  it("gönderim notunu ve yalnız bu gönderimin AI onayını kaydeder", async () => {
+    const f = fixture();
+    const app = await f.service.create(f.tx,actor,input);
+    await f.service.submit(f.tx,actor,app.id,1,true,"request","İlk not");
+    expect(f.current()).toMatchObject({aiWarningAcknowledgedAt:expect.any(String)});
+    expect(f.events.at(-1)).toMatchObject({transitionId:"T02",reason:"İlk not"});
+    f.force("DUZELTME_ISTENDI");
+    await f.service.submit(f.tx,actor,app.id,2,false,"request","İkinci not");
+    expect(f.current()).toMatchObject({aiWarningAcknowledgedAt:null});
+    expect(f.events.at(-1)).toMatchObject({transitionId:"T08",reason:"İkinci not"});
+  });
   it("yalnız tanımlı geçişleri kabul eder", () => {
     const allowed: [ApplicationStatus | null, string, ApplicationStatus][] = [
       [null,"T00","TASLAK"],["TASLAK","T01","TASLAK"],["TASLAK","T02","GONDERILDI"],

@@ -66,7 +66,7 @@ function version(actual: number, expected: number) {
   if (actual !== expected) throw new InternshipFailure(409, "VERSION_CONFLICT", "Kayıt değişti. Yazdıklarınızı koruyarak yeniden yükleyin.");
 }
 function validDate(value: string | null | undefined, field: string) {
-  if (value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value))
+  if (value != null && (!/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString().slice(0, 10) !== value))
     throw new InternshipFailure(422, "INVALID_FIELDS", "Tarih geçersiz.", [field]);
 }
 function validateDates(fields: ApplicationFields) {
@@ -97,7 +97,9 @@ export class InternshipsService {
   constructor(private readonly evidence: SubmissionEvidencePort = pendingDocuments, private readonly now: () => Date = () => new Date()) {}
   async profile(tx: InternshipsTransaction, actor: ActorContext) {
     student(actor);
-    return await tx.profile(actor.userId) ?? notFound();
+    const profile = await tx.profile(actor.userId);
+    if (!profile) throw new InternshipFailure(404, "STUDENT_PROFILE_MISSING", "Öğrenci bilgileriniz henüz tanımlanmamış. Bölümünüzle iletişime geçin.");
+    return profile;
   }
   async updateProfile(tx: InternshipsTransaction, actor: ActorContext, input: UpdateProfile) {
     const profile = await this.profile(tx, actor);
@@ -114,7 +116,7 @@ export class InternshipsService {
     const time = this.now().toISOString();
     const app: Application = { id: randomUUID(), studentId: actor.userId, departmentId: actor.studentDepartmentId,
       termId: input.termId, internshipType: input.internshipType, ...binding, ...data,
-      status: transition(null, "T00"), version: 1, createdAt: time, updatedAt: time, submittedAt: null, cancelledAt: null };
+      status: transition(null, "T00"), version: 1, createdAt: time, updatedAt: time, submittedAt: null, cancelledAt: null, aiWarningAcknowledgedAt: null };
     await tx.insertApplication(app);
     await record(tx, actor, app, "T00", null);
     return app;
@@ -152,7 +154,7 @@ export class InternshipsService {
     await record(tx, actor, next, transitionId, app.status);
     return next;
   }
-  async submit(tx: InternshipsTransaction, actor: ActorContext, id: string, expected: number, acknowledge: boolean, requestId: string) {
+  async submit(tx: InternshipsTransaction, actor: ActorContext, id: string, expected: number, acknowledge: boolean, requestId: string, studentNote?: string) {
     const app = await owned(tx, actor, id, true);
     version(app.version, expected);
     const transitionId = app.status === "DUZELTME_ISTENDI" ? "T08" : "T02";
@@ -168,10 +170,10 @@ export class InternshipsService {
     if (!evidence.documentsReady) throw new InternshipFailure(422, "DOCUMENTS_REQUIRED", "Zorunlu belgeler henüz yok.");
     if (evidence.blocksSubmission) throw new InternshipFailure(422, "SUBMISSION_BLOCKED", "Kesin eksikleri düzeltin.");
     const time = this.now().toISOString();
-    const next = { ...app, status, version: app.version + 1, updatedAt: time, submittedAt: time };
-    void acknowledge;
+    const next = { ...app, status, version: app.version + 1, updatedAt: time, submittedAt: time,
+      aiWarningAcknowledgedAt: evidence.aiWarningsCount > 0 && acknowledge ? time : null };
     if (!await tx.updateApplication(next, app.version)) version(0, app.version);
-    await record(tx, actor, next, transitionId, app.status);
+    await record(tx, actor, next, transitionId, app.status, studentNote);
     await tx.audit(actor, "application.submitted", next, requestId);
     return { id, status, version: next.version, analysisJobs: [], aiWarningsCount: evidence.aiWarningsCount,
       uncertainCount: evidence.uncertainCount, technicalErrorCount: evidence.technicalErrorCount, submittedAt: time };

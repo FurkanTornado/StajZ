@@ -82,8 +82,8 @@ export function createInternshipRoutes(database: ReturnType<typeof createDatabas
     app.post("/api/v1/applications/:applicationId/submit", { schema: { body: SubmitApplicationSchema } },
       run(async (r,p,a) => {
         const id = applicationId(r);
-        const body = r.body as { expectedVersion: number; acknowledgeAiWarnings?: boolean };
-        return idem(r,p,a,`applications.${id}.submit`,async tx => ({ status: 200, body: await service.submit(tx,a,id,body.expectedVersion,body.acknowledgeAiWarnings ?? false,r.id) }));
+        const body = r.body as { expectedVersion: number; acknowledgeAiWarnings?: boolean; studentNote?: string };
+        return idem(r,p,a,`applications.${id}.submit`,async tx => ({ status: 200, body: await service.submit(tx,a,id,body.expectedVersion,body.acknowledgeAiWarnings ?? false,r.id,body.studentNote) }));
       }, true));
     app.post("/api/v1/applications/:applicationId/cancel", { schema: { body: CancelApplicationSchema } },
       run(async (r,p,a) => {

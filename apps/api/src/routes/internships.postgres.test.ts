@@ -26,7 +26,7 @@ suite("başvuru API ve PostgreSQL", () => {
     if (!url) return;
     const db = createDatabase(url);
     const name = (await db.pool.query("SELECT current_database() AS name")).rows[0].name as string;
-    if (!name.startsWith("stajz_test_g08")) { await db.pool.end(); throw new Error("G08 test veritabanı gerekli."); }
+    if (!name.startsWith("stajz_test_")) { await db.pool.end(); throw new Error("Test veritabanı gerekli."); }
     const identityRepository = new PostgresIdentityRepository(db.db);
     const app = buildApiApp({ config:{nodeEnv:"test",host:"127.0.0.1",port:3101,appOrigin:"http://127.0.0.1:5201",
       demoScenariosEnabled:true,sessionCookieName:"stajz_session",sessionCookieSecure:false,sessionTtlSeconds:3600,logLevel:"silent"},
@@ -44,6 +44,21 @@ suite("başvuru API ve PostgreSQL", () => {
       expect((await inject("GET","/applications",headers(admin))).statusCode).toBe(403);
       const input = {termId:"00000000-0000-4000-8000-000000000701",internshipType:"zorunlu_yaz",
         companyDraft:{name:"Sentetik Firma"},plannedStartDate:"2027-07-01",plannedEndDate:"2027-07-30"};
+      expect((await inject("POST","/applications",headers(a,randomUUID()),{...input,plannedStartDate:"0000-01-01"})).statusCode).toBe(422);
+      const missingId = randomUUID();
+      const missingHandle = "missing-" + missingId;
+      await db.pool.query("INSERT INTO users(id,account_handle,display_name,is_synthetic) VALUES($1,$2,'Sentetik',$3)",[missingId,missingHandle,true]);
+      await db.pool.query("INSERT INTO role_assignments(id,user_id,role,department_id) VALUES($1,$2,'student',$3)",
+        [randomUUID(),missingId,"00000000-0000-4000-8000-000000000611"]);
+      try {
+        const missing = await login(app,missingHandle);
+        const missingProfile = await inject("GET","/students/me/profile",headers(missing));
+        expect(missingProfile.statusCode).toBe(404);
+        expect(missingProfile.json().error.code).toBe("STUDENT_PROFILE_MISSING");
+      } finally {
+        // Oturum denetim kaydı kullanıcıya bağlı kalır; senaryo listesinden rolü çıkarılır.
+        await db.pool.query("DELETE FROM role_assignments WHERE user_id=$1",[missingId]);
+      }
       const profile = await inject("GET","/students/me/profile",headers(a));
       const profileVersion = profile.json().version as number;
       expect(profile.json().deadlineSummary).toMatchObject({dueDate:"2027-05-14",isPublished:true});
@@ -117,14 +132,21 @@ suite("başvuru API ve PostgreSQL", () => {
         expect(draft.statusCode).toBe(201);
         const draftId = draft.json().id as string;
         const submitPath = "/api/v1/applications/"+draftId+"/submit";
-        const submitted = await evidenceApp.inject({method:"POST",url:submitPath,headers:headers(a,randomUUID()),payload:{expectedVersion:1}});
+        const submitted = await evidenceApp.inject({method:"POST",url:submitPath,headers:headers(a,randomUUID()),
+          payload:{expectedVersion:1,studentNote:"İlk not",acknowledgeAiWarnings:true}});
         expect(submitted.statusCode).toBe(200);
         expect(submitted.json()).toMatchObject({status:"GONDERILDI",version:2,analysisJobs:[],aiWarningsCount:1});
+        const detailPath = "/api/v1/applications/"+draftId;
+        const detail = await evidenceApp.inject({method:"GET",url:detailPath,headers:headers(a)});
+        expect(detail.json().aiWarningAcknowledgedAt).toEqual(expect.any(String));
         await db.pool.query("UPDATE internship_applications SET status='DUZELTME_ISTENDI',version=3 WHERE id=$1",[draftId]);
-        const resubmitted = await evidenceApp.inject({method:"POST",url:submitPath,headers:headers(a,randomUUID()),payload:{expectedVersion:3}});
+        const resubmitted = await evidenceApp.inject({method:"POST",url:submitPath,headers:headers(a,randomUUID()),
+          payload:{expectedVersion:3,studentNote:"İkinci not",acknowledgeAiWarnings:false}});
         expect(resubmitted.statusCode).toBe(200);
-        const history = await db.pool.query("SELECT transition_id FROM application_status_events WHERE application_id=$1 ORDER BY transition_id",[draftId]);
+        expect((await evidenceApp.inject({method:"GET",url:detailPath,headers:headers(a)})).json().aiWarningAcknowledgedAt).toBeNull();
+        const history = await db.pool.query("SELECT transition_id,reason FROM application_status_events WHERE application_id=$1 ORDER BY transition_id",[draftId]);
         expect(history.rows.map(r => r.transition_id)).toEqual(["T00","T02","T08"]);
+        expect(history.rows.slice(1).map(r => r.reason)).toEqual(["İlk not","İkinci not"]);
         const audits = await db.pool.query("SELECT action,metadata FROM audit_events WHERE target_id=$1",[draftId]);
         expect(audits.rows).toEqual([{action:"application.submitted",metadata:{}},{action:"application.submitted",metadata:{}}]);
       } finally { await evidenceApp.close(); }

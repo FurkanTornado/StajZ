@@ -7,14 +7,18 @@ type Summary = Pick<Application, "id" | "status" | "termId" | "departmentId" | "
 };
 type Detail = Application & { deadlineSummary: DeadlineSummary; canSubmit: boolean; documentsSummary: unknown[] };
 class ApiError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
+  constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
 }
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const response = await fetch("/api/v1" + path, { ...options, credentials: "include", cache: "no-store" });
   if (!response.ok) {
     let message = "İşlem tamamlanamadı.";
-    try { message = (await response.json() as { error?: { message?: string } }).error?.message ?? message; } catch { /* Yanıt okunamadı. */ }
-    throw new ApiError(response.status, message);
+    let code: string | undefined;
+    try {
+      const error = (await response.json() as { error?: { message?: string; code?: string } }).error;
+      message = error?.message ?? message; code = error?.code;
+    } catch { /* Yanıt okunamadı. */ }
+    throw new ApiError(response.status, message, code);
   }
   return await response.json() as T;
 }
@@ -72,6 +76,10 @@ function dateLabel(date: string) {
 }
 function Loading() { return <p role="status" className="p-4">Yükleniyor…</p>; }
 function LoadError({ error, reload }: { error: unknown; reload: () => void }) {
+  if (error instanceof ApiError && error.code === "STUDENT_PROFILE_MISSING") return <section role="status" className="space-y-3 rounded-xl border border-border p-6">
+    <h1 className="text-2xl font-semibold">Öğrenci bilgileri henüz tanımlanmamış</h1>
+    <p>Profilinizin tanımlanması için bölümünüzle iletişime geçin.</p>
+  </section>;
   return <Notice error={error}><button type="button" className={secondary + " mt-3"} onClick={reload}>Yeniden dene</button></Notice>;
 }
 function Workflow({ status, exists }: { status: string | undefined; exists: boolean }) {
@@ -89,9 +97,10 @@ function Workflow({ status, exists }: { status: string | undefined; exists: bool
         {[[40,72],[270,15],[500,48],[730,78],[960,20]].map(([x,y],i) =>
           <circle key={i} cx={x} cy={y} r={i === active ? 8 : 6} fill={i <= active ? "var(--accent)" : "var(--primary)"} stroke={i <= active ? "var(--accent)" : "var(--primary-foreground)"} strokeOpacity={i <= active ? 1 : .4} strokeWidth="3" />)}
       </svg>
-      <ol aria-label="Başvuru yolu" className="grid grid-cols-5 gap-2">
+      <ol aria-label="Başvuru yolu" className="relative h-6">
         {steps.map((step,i) => <li key={step} aria-current={i === active ? "step" : undefined}
-          className={"text-center text-sm " + (i === active ? "font-bold text-white" : "text-white/75")}>{step}</li>)}
+          style={{ left: [4,27,50,73,96][i] + "%", transform: "translateX(-50%)" }}
+          className={"absolute whitespace-nowrap text-center text-sm " + (i === active ? "font-bold text-white" : "text-white/75")}>{step}</li>)}
       </ol>
     </div>
     <div className="sm:hidden">
@@ -163,6 +172,30 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
   return <label className="block space-y-2 text-sm font-semibold"><span>{label}</span>{children}</label>;
 }
 const inputClass = "block min-h-11 w-full rounded-md border border-input bg-background px-3 py-2 text-base font-normal";
+type StringFields = Record<string, string>;
+function mergeFields<T extends StringFields>(base: T, draft: T, latest: T) {
+  const merged = { ...latest };
+  const conflicts: Partial<T> = {};
+  for (const key of Object.keys(base) as (keyof T)[]) {
+    if (draft[key] !== base[key]) {
+      merged[key] = draft[key];
+      if (latest[key] !== base[key] && latest[key] !== draft[key]) conflicts[key] = latest[key];
+    }
+  }
+  return { merged, conflicts };
+}
+function FieldConflicts({ conflicts, labels, resolve }: {
+  conflicts: StringFields; labels: StringFields; resolve: (key: string, useLatest: boolean) => void;
+}) {
+  return <>{Object.entries(conflicts).map(([key, value]) => <div key={key} role="group" aria-label={labels[key]}
+    className="space-y-2 rounded-lg border border-border p-3">
+    <p>{labels[key]} başka bir yerde değişti. Güncel değer: {value || "Boş"}</p>
+    <div className="flex flex-wrap gap-2">
+      <button type="button" className={secondary} onClick={() => resolve(key, true)}>Güncel değeri kullan</button>
+      <button type="button" className={secondary} onClick={() => resolve(key, false)}>Yazdığımı koru</button>
+    </div>
+  </div>)}</>;
+}
 function Profile({ csrfToken }: PageContext) {
   const load = useLoad<StudentProfile>("/students/me/profile");
   const [phone, setPhone] = useState<string | null>(null);
@@ -170,29 +203,45 @@ function Profile({ csrfToken }: PageContext) {
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [version, setVersion] = useState<number | null>(null);
+  const [fresh, setFresh] = useState<StudentProfile | null>(null);
+  const [conflicts, setConflicts] = useState<StringFields>({});
+  const base = fresh ?? load.data;
+  function resolve(key: string, useLatest: boolean) {
+    if (useLatest && key === "phone") setPhone(conflicts[key]!);
+    if (useLatest && key === "email") setEmail(conflicts[key]!);
+    setConflicts(old => { const next = { ...old }; delete next[key]; return next; });
+  }
   async function save(e: FormEvent) {
-    e.preventDefault(); if (!load.data) return;
+    e.preventDefault(); if (!base || Object.keys(conflicts).length) return;
     setBusy(true); setError(null); setSaved(false);
     try {
       const result = await request<StudentProfile>("/students/me/profile", { method: "PATCH", headers: mutationHeaders(csrfToken),
-        body: JSON.stringify({ phone: phone ?? load.data.phone, contactEmail: email ?? load.data.contactEmail, expectedVersion: version ?? load.data.version }) });
-      setVersion(result.version); setPhone(result.phone ?? ""); setEmail(result.contactEmail); setSaved(true);
+        body: JSON.stringify({ phone: (phone ?? base.phone) || null, contactEmail: email ?? base.contactEmail, expectedVersion: base.version }) });
+      setFresh(result); setPhone(null); setEmail(null); setSaved(true);
     } catch (cause) { setError(cause); } finally { setBusy(false); }
   }
   async function refreshVersion() {
-    try { const latest = await request<StudentProfile>("/students/me/profile"); setVersion(latest.version); setError(null); } catch (cause) { setError(cause); }
+    if (!base) return;
+    try {
+      const latest = await request<StudentProfile>("/students/me/profile");
+      const { merged, conflicts: overlap } = mergeFields(
+        { phone: base.phone ?? "", email: base.contactEmail },
+        { phone: phone ?? base.phone ?? "", email: email ?? base.contactEmail },
+        { phone: latest.phone ?? "", email: latest.contactEmail });
+      setFresh(latest); setPhone(merged.phone); setEmail(merged.email); setConflicts(overlap); setError(null); setSaved(false);
+    } catch (cause) { setError(cause); }
   }
   if (load.error) return <LoadError error={load.error} reload={load.reload} />;
-  if (!load.data) return <Loading />;
+  if (!base) return <Loading />;
   return <section className="mx-auto max-w-xl space-y-5"><h1 className="text-3xl font-semibold">Öğrenci profili</h1>
-    <p>{load.data.fullName} · {load.data.studentNumber}</p>
+    <p>{base.fullName} · {base.studentNumber}</p>
     <form onSubmit={e => { void save(e); }} className="space-y-4">
-      <Field label="E-posta"><input className={inputClass} type="email" required value={email ?? load.data.contactEmail} onChange={e => setEmail(e.target.value)} /></Field>
-      <Field label="Telefon"><input className={inputClass} type="tel" value={phone ?? load.data.phone ?? ""} onChange={e => setPhone(e.target.value)} /></Field>
+      <Field label="E-posta"><input className={inputClass} type="email" required value={email ?? base.contactEmail} onChange={e => { setEmail(e.target.value); setSaved(false); }} /></Field>
+      <Field label="Telefon"><input className={inputClass} type="tel" value={phone ?? base.phone ?? ""} onChange={e => { setPhone(e.target.value); setSaved(false); }} /></Field>
       {error !== null && <Notice error={error}>{error instanceof ApiError && error.status === 409 && <button type="button" className={secondary + " mt-3"} onClick={() => { void refreshVersion(); }}>Güncel sürümü al</button>}</Notice>}
       {saved && <p role="status">Profil kaydedildi.</p>}
-      <button className={primary} disabled={busy}>Kaydet</button>
+      <FieldConflicts conflicts={conflicts} labels={{ phone: "Telefon", email: "E-posta" }} resolve={resolve} />
+      <button className={primary} disabled={busy || !!Object.keys(conflicts).length}>Kaydet</button>
     </form>
   </section>;
 }
@@ -204,18 +253,27 @@ function ApplicationForm({ csrfToken, navigate, params }: PageContext) {
   const [internshipType, setInternshipType] = useState("");
   const [start, setStart] = useState<string | null>(null);
   const [end, setEnd] = useState<string | null>(null);
-  const [version, setVersion] = useState<number | null>(null);
+  const [fresh, setFresh] = useState<Application | null>(null);
+  const [conflicts, setConflicts] = useState<StringFields>({});
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const key = useOperationKey();
-  const app = id && load.data && "status" in load.data ? load.data : null;
+  const app = fresh ?? (id && load.data && "status" in load.data ? load.data : null);
+  function resolve(key: string, useLatest: boolean) {
+    if (useLatest) {
+      if (key === "name") setName(conflicts[key]!);
+      if (key === "start") setStart(conflicts[key]!);
+      if (key === "end") setEnd(conflicts[key]!);
+    }
+    setConflicts(old => { const next = { ...old }; delete next[key]; return next; });
+  }
   async function save(e: FormEvent) {
-    e.preventDefault(); if (!profile.data) return;
+    e.preventDefault(); if (!profile.data || Object.keys(conflicts).length) return;
     setBusy(true); setError(null);
     const companyName = name ?? app?.company?.name ?? "";
     const fields = { companyDraft: { ...(app?.company ?? {}), name: companyName }, plannedStartDate: (start ?? app?.plannedStartDate) || null,
       plannedEndDate: (end ?? app?.plannedEndDate) || null };
-    const body = JSON.stringify(id ? { ...fields, expectedVersion: version ?? app?.version } :
+    const body = JSON.stringify(id ? { ...fields, expectedVersion: app?.version } :
       { ...fields, termId: profile.data.activeTermId, internshipType: internshipType || profile.data.internshipTypes?.[0] });
     try {
       const result = await request<Application>(id ? "/applications/" + id : "/applications", {
@@ -224,7 +282,15 @@ function ApplicationForm({ csrfToken, navigate, params }: PageContext) {
     } catch (cause) { setError(cause); } finally { setBusy(false); }
   }
   async function refreshVersion() {
-    try { const latest = await request<Application>("/applications/" + id); setVersion(latest.version); setError(null); } catch (cause) { setError(cause); }
+    if (!app) return;
+    try {
+      const latest = await request<Application>("/applications/" + id);
+      const { merged, conflicts: overlap } = mergeFields(
+        { name: app.company?.name ?? "", start: app.plannedStartDate ?? "", end: app.plannedEndDate ?? "" },
+        { name: name ?? app.company?.name ?? "", start: start ?? app.plannedStartDate ?? "", end: end ?? app.plannedEndDate ?? "" },
+        { name: latest.company?.name ?? "", start: latest.plannedStartDate ?? "", end: latest.plannedEndDate ?? "" });
+      setFresh(latest); setName(merged.name); setStart(merged.start); setEnd(merged.end); setConflicts(overlap); setError(null);
+    } catch (cause) { setError(cause); }
   }
   if (profile.error || load.error) return <LoadError error={profile.error ?? load.error} reload={() => { profile.reload(); load.reload(); }} />;
   if (!profile.data || !load.data) return <Loading />;
@@ -243,7 +309,8 @@ function ApplicationForm({ csrfToken, navigate, params }: PageContext) {
       <Field label="Bitiş tarihi"><input className={inputClass} type="date" value={end ?? app?.plannedEndDate ?? ""} onChange={e => setEnd(e.target.value)} /></Field>
       {error !== null && <Notice error={error}>{id && error instanceof ApiError && error.status === 409 &&
         <button type="button" className={secondary + " mt-3"} onClick={() => { void refreshVersion(); }}>Güncel sürümü al</button>}</Notice>}
-      <button className={primary} disabled={busy || (!id && !profile.data.internshipTypes?.length)}>{busy ? "Kaydediliyor…" : "Taslağı kaydet"}</button>
+      <FieldConflicts conflicts={conflicts} labels={{ name: "Firma adı", start: "Başlangıç tarihi", end: "Bitiş tarihi" }} resolve={resolve} />
+      <button className={primary} disabled={busy || !!Object.keys(conflicts).length || (!id && !profile.data.internshipTypes?.length)}>{busy ? "Kaydediliyor…" : "Taslağı kaydet"}</button>
     </form>
   </section>;
 }
