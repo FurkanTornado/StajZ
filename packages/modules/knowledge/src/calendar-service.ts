@@ -34,12 +34,20 @@ export class CalendarService {
       throw notFound("Akademik dönem bulunamadı.");
     }
 
-    const calendar = await this.ports.calendars.findCalendar(departmentId, termId);
+    const [calendar, noticeRaw] = await Promise.all([
+      this.ports.calendars.findCalendar(departmentId, termId),
+      this.ports.systemSettings.findEffectiveSettingValue("calendar.unpublished_notice", departmentId),
+    ]);
+    const unpublishedNotice = typeof noticeRaw === "string" && noticeRaw.trim().length > 0
+      ? noticeRaw.trim()
+      : "Takvim tarihi henüz açıklanmadı.";
+
     // Yayımlanmamış takvim tarihleri açık yanıtlarda kesinlikle gizlenir (GR-005).
     return {
       departmentId: calendar.departmentId,
       termId: calendar.termId,
       isInstitutionVerified: false,
+      unpublishedNotice,
       items: calendar.items.map((item) => ({
         eventId: item.eventId,
         eventType: item.eventType,

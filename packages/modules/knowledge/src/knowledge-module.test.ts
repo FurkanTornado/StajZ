@@ -35,8 +35,10 @@ function makePorts(overrides: Partial<KnowledgeModulePorts> = {}): KnowledgeModu
       departmentExists: vi.fn(async () => true),
       departmentsExist: vi.fn(async () => true),
       termExists: vi.fn(async () => true),
-      policyVersionExists: vi.fn(async () => true),
-      knowledgeVersionExists: vi.fn(async () => true),
+      findDepartmentScope: vi.fn(async (departmentId) => ({ id: departmentId, institutionId: "00000000-0000-4000-8000-000000000601" })),
+      findTermScope: vi.fn(async (termId) => ({ id: termId, institutionId: "00000000-0000-4000-8000-000000000601", startsAt: "2026-09-01", endsAt: "2027-08-31" })),
+      findPolicyVersionScope: vi.fn(async (policyVersionId) => ({ id: policyVersionId, departmentId: DEPT_A, effectiveFrom: "2026-09-01", effectiveTo: null })),
+      findKnowledgeVersionScope: vi.fn(async (versionId) => ({ versionId, status: "published" as const, institutionId: "00000000-0000-4000-8000-000000000601", departmentId: DEPT_A })),
     },
     knowledge: {
       listPublicEffectiveDocuments: vi.fn(async () => ({ items: [], hasMore: false })),
@@ -86,6 +88,7 @@ function makePorts(overrides: Partial<KnowledgeModulePorts> = {}): KnowledgeModu
     },
     systemSettings: {
       listSettings: vi.fn(async () => []),
+      findEffectiveSettingValue: vi.fn(async () => undefined),
       upsertSetting: vi.fn(async () => { throw new Error("unexpected"); }),
     },
     auditEvents: {
@@ -118,10 +121,19 @@ describe("knowledge module isolation and domain rules", () => {
     expect(isEffectiveOnDate("2026-09-01", "2026-12-22", "2026-12-23")).toBe(false);
   });
 
-  it("masks unpublished calendar dates in public responses", async () => {
-    const service = new CalendarService(makePorts());
+  it("masks unpublished calendar dates in public responses and applies calendar.unpublished_notice", async () => {
+    const ports = makePorts({
+      systemSettings: {
+        listSettings: vi.fn(async () => []),
+        findEffectiveSettingValue: vi.fn(async (key) =>
+          key === "calendar.unpublished_notice" ? "Resmî açıklama bekleniyor." : undefined),
+        upsertSetting: vi.fn(async () => { throw new Error("unexpected"); }),
+      },
+    });
+    const service = new CalendarService(ports);
     const result = await service.getPublicCalendar({ departmentId: DEPT_A, termId: TERM_1 });
     expect(result.isInstitutionVerified).toBe(false);
+    expect(result.unpublishedNotice).toBe("Resmî açıklama bekleniyor.");
     expect(result.items).toEqual([
       {
         eventId: "00000000-0000-4000-8000-000000000761",

@@ -8,8 +8,8 @@ import type {
   UpdateFaqCorrectionResponse,
 } from "@stajz/contracts";
 import type { ActorContext } from "@stajz/identity";
-import { badRequest, forbidden, notFound, unprocessable } from "./errors.js";
-import { decodeCursor, encodeCursor, normalizePageLimit } from "./pagination.js";
+import { forbidden, notFound, unprocessable } from "./errors.js";
+import { DEFAULT_PAGE_LIMIT, encodeCursor, normalizePageLimit, parseTimestampIdCursor } from "./pagination.js";
 import type { KnowledgeModulePorts, MutationContext } from "./ports.js";
 
 function assertCommissionOrAdmin(actor: ActorContext): { isAdmin: boolean; auditRole: Role } {
@@ -24,6 +24,30 @@ function assertCommissionOrAdmin(actor: ActorContext): { isAdmin: boolean; audit
 export class FaqCorrectionService {
   constructor(private readonly ports: KnowledgeModulePorts) {}
 
+  private async resolveDefaultPageSize(departmentId?: string): Promise<number> {
+    const raw = await this.ports.systemSettings.findEffectiveSettingValue("knowledge.default_page_size", departmentId);
+    if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= 100) {
+      return raw;
+    }
+    return DEFAULT_PAGE_LIMIT;
+  }
+
+  private async assertValidSourceKnowledgeVersion(sourceKnowledgeVersionId: string, departmentId: string): Promise<void> {
+    const [department, source] = await Promise.all([
+      this.ports.scopes.findDepartmentScope(departmentId),
+      this.ports.scopes.findKnowledgeVersionScope(sourceKnowledgeVersionId),
+    ]);
+    const allowed = department !== null
+      && source !== null
+      && source.status === "published"
+      && (source.departmentId === department.id
+        || (source.departmentId === null && source.institutionId === department.institutionId));
+    if (!allowed) {
+      // Başka bölümün kaydının varlığını belli etmeden tek tip 422 dönülür.
+      throw unprocessable("Bağlanan kaynak sürümü bu bölüm için kullanılamıyor.", "INVALID_SOURCE_VERSION");
+    }
+  }
+
   async listFaqCorrections(
     actor: ActorContext,
     query: {
@@ -34,13 +58,9 @@ export class FaqCorrectionService {
     },
   ): Promise<FaqCorrectionListResponse> {
     const { isAdmin } = assertCommissionOrAdmin(actor);
-    const limit = normalizePageLimit(query.limit);
-    const decoded = decodeCursor(query.cursor);
-    const cursorUpdatedAt = typeof decoded?.updatedAt === "string" ? decoded.updatedAt : undefined;
-    const cursorId = typeof decoded?.id === "string" ? decoded.id : undefined;
-    if (decoded !== null && (cursorUpdatedAt === undefined || cursorId === undefined)) {
-      throw badRequest("Sayfalama imleci geçersiz.");
-    }
+    const parsedCursor = parseTimestampIdCursor(query.cursor, "updatedAt");
+    const cursorUpdatedAt = parsedCursor?.timestamp;
+    const cursorId = parsedCursor?.id;
 
     let departmentIds: readonly string[] | undefined;
     if (!isAdmin) {
@@ -58,6 +78,10 @@ export class FaqCorrectionService {
     } else if (query.departmentId !== undefined) {
       departmentIds = [query.departmentId];
     }
+
+    const settingDept = departmentIds !== undefined && departmentIds.length === 1 ? departmentIds[0] : undefined;
+    const defaultLimit = query.limit === undefined ? await this.resolveDefaultPageSize(settingDept) : DEFAULT_PAGE_LIMIT;
+    const limit = normalizePageLimit(query.limit, defaultLimit);
 
     const result = await this.ports.faqCorrections.listFaqCorrections({
       ...(departmentIds === undefined ? {} : { departmentIds }),
@@ -99,8 +123,8 @@ export class FaqCorrectionService {
       throw unprocessable("Seçilen bölüm bulunamadı.");
     }
     const sourceKnowledgeVersionId = input.sourceKnowledgeVersionId ?? null;
-    if (sourceKnowledgeVersionId !== null && !(await this.ports.scopes.knowledgeVersionExists(sourceKnowledgeVersionId))) {
-      throw unprocessable("Bağlanan kaynak sürümü bulunamadı.");
+    if (sourceKnowledgeVersionId !== null) {
+      await this.assertValidSourceKnowledgeVersion(sourceKnowledgeVersionId, input.departmentId);
     }
 
     const status: FaqCorrectionStatus = publish ? "published" : "draft";
@@ -160,15 +184,23 @@ export class FaqCorrectionService {
     }
 
     if (input.sourceKnowledgeVersionId !== undefined && input.sourceKnowledgeVersionId !== null) {
-      if (!(await this.ports.scopes.knowledgeVersionExists(input.sourceKnowledgeVersionId))) {
-        throw unprocessable("Bağlanan kaynak sürümü bulunamadı.");
-      }
+      await this.assertValidSourceKnowledgeVersion(input.sourceKnowledgeVersionId, existing.departmentId);
     }
 
-    const nextPiiScrubbed = input.piiScrubbed ?? existing.piiScrubbed;
+    const answerChanged = correctedAnswer !== undefined && correctedAnswer !== existing.correctedAnswer;
     const nextStatus = input.status ?? existing.status;
+    // Metin değiştiyse eski kişisel veri temizlik onayı düşer; yayımda kalıyor veya yayımlanıyorsa aynı istekte piiScrubbed: true zorunludur.
+    const nextPiiScrubbed = answerChanged
+      ? input.piiScrubbed === true
+      : (input.piiScrubbed ?? existing.piiScrubbed);
+
     if (nextStatus === "published" && !nextPiiScrubbed) {
-      throw unprocessable("Kişisel verilerden arındırıldığı onaylanmadan yanıt yayımlanamaz.", "PII_SCRUB_REQUIRED");
+      throw unprocessable(
+        answerChanged
+          ? "Yanıt metni değiştirildiğinde kişisel veri temizliği yeniden onaylanmalıdır."
+          : "Kişisel verilerden arındırıldığı onaylanmadan yanıt yayımlanamaz.",
+        "PII_SCRUB_REQUIRED",
+      );
     }
 
     const action = nextStatus === "published" && existing.status !== "published"
@@ -177,11 +209,12 @@ export class FaqCorrectionService {
         ? "faq_correction.archived"
         : "faq_correction.updated";
 
+    const piiScrubbedUpdate = answerChanged || input.piiScrubbed !== undefined ? nextPiiScrubbed : undefined;
     const updated = await this.ports.faqCorrections.updateFaqCorrection({
       correctionId,
       ...(correctedAnswer === undefined ? {} : { correctedAnswer }),
       ...(input.sourceKnowledgeVersionId === undefined ? {} : { sourceKnowledgeVersionId: input.sourceKnowledgeVersionId }),
-      ...(input.piiScrubbed === undefined ? {} : { piiScrubbed: input.piiScrubbed }),
+      ...(piiScrubbedUpdate === undefined ? {} : { piiScrubbed: piiScrubbedUpdate }),
       ...(input.status === undefined ? {} : { status: input.status }),
       approvedByUserId: nextStatus === "published" ? ctx.actor.userId : existing.approvedByUserId,
       expectedVersion: input.expectedVersion,

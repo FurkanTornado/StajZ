@@ -117,8 +117,10 @@ export class PostgresKnowledgeRepository {
         departmentExists: (id) => this.departmentExists(id),
         departmentsExist: (ids) => this.departmentsExist(ids),
         termExists: (id) => this.termExists(id),
-        policyVersionExists: (id) => this.policyVersionExists(id),
-        knowledgeVersionExists: (id) => this.knowledgeVersionExists(id),
+        findDepartmentScope: (id) => this.findDepartmentScope(id),
+        findTermScope: (id) => this.findTermScope(id),
+        findPolicyVersionScope: (id) => this.findPolicyVersionScope(id),
+        findKnowledgeVersionScope: (id) => this.findKnowledgeVersionScope(id),
       },
       knowledge: {
         listPublicEffectiveDocuments: (query) => this.listPublicEffectiveDocuments(query),
@@ -152,6 +154,7 @@ export class PostgresKnowledgeRepository {
       },
       systemSettings: {
         listSettings: (departmentId) => this.listSettings(departmentId),
+        findEffectiveSettingValue: (settingKey, departmentId) => this.findEffectiveSettingValue(settingKey, departmentId),
         upsertSetting: (input) => this.upsertSetting(input),
       },
       auditEvents: {
@@ -238,22 +241,78 @@ export class PostgresKnowledgeRepository {
     return row !== undefined;
   }
 
-  private async policyVersionExists(policyVersionId: string): Promise<boolean> {
+  private async findDepartmentScope(departmentId: string): Promise<{ id: string; institutionId: string } | null> {
     const [row] = await this.db
-      .select({ id: sharedSchema.policyVersions.id })
-      .from(sharedSchema.policyVersions)
-      .where(eq(sharedSchema.policyVersions.id, policyVersionId))
+      .select({
+        id: baseSchema.departments.id,
+        institutionId: baseSchema.departments.institutionId,
+      })
+      .from(baseSchema.departments)
+      .where(eq(baseSchema.departments.id, departmentId))
       .limit(1);
-    return row !== undefined;
+    return row ?? null;
   }
 
-  private async knowledgeVersionExists(versionId: string): Promise<boolean> {
+  private async findTermScope(termId: string): Promise<{
+    id: string;
+    institutionId: string;
+    startsAt: string;
+    endsAt: string;
+  } | null> {
     const [row] = await this.db
-      .select({ id: sharedSchema.knowledgeVersions.id })
+      .select({
+        id: sharedSchema.academicTerms.id,
+        institutionId: sharedSchema.academicTerms.institutionId,
+        startsAt: sharedSchema.academicTerms.startsAt,
+        endsAt: sharedSchema.academicTerms.endsAt,
+      })
+      .from(sharedSchema.academicTerms)
+      .where(eq(sharedSchema.academicTerms.id, termId))
+      .limit(1);
+    return row ?? null;
+  }
+
+  private async findPolicyVersionScope(policyVersionId: string): Promise<{
+    id: string;
+    departmentId: string;
+    effectiveFrom: string;
+    effectiveTo: string | null;
+  } | null> {
+    const [row] = await this.db
+      .select({
+        id: sharedSchema.policyVersions.id,
+        departmentId: sharedSchema.policyProfiles.departmentId,
+        effectiveFrom: sharedSchema.policyVersions.effectiveFrom,
+        effectiveTo: sharedSchema.policyVersions.effectiveTo,
+      })
+      .from(sharedSchema.policyVersions)
+      .innerJoin(sharedSchema.policyProfiles, eq(sharedSchema.policyProfiles.id, sharedSchema.policyVersions.policyProfileId))
+      .where(eq(sharedSchema.policyVersions.id, policyVersionId))
+      .limit(1);
+    return row ?? null;
+  }
+
+  private async findKnowledgeVersionScope(versionId: string): Promise<{
+    versionId: string;
+    status: KnowledgeVersionStatus;
+    institutionId: string;
+    departmentId: string | null;
+  } | null> {
+    const [row] = await this.db
+      .select({
+        versionId: sharedSchema.knowledgeVersions.id,
+        status: sharedSchema.knowledgeVersions.status,
+        institutionId: sharedSchema.knowledgeDocuments.institutionId,
+        departmentId: sharedSchema.knowledgeDocuments.departmentId,
+      })
       .from(sharedSchema.knowledgeVersions)
+      .innerJoin(
+        sharedSchema.knowledgeDocuments,
+        eq(sharedSchema.knowledgeDocuments.id, sharedSchema.knowledgeVersions.knowledgeDocumentId),
+      )
       .where(eq(sharedSchema.knowledgeVersions.id, versionId))
       .limit(1);
-    return row !== undefined;
+    return row ?? null;
   }
 
   // --- Knowledge Documents & Versions ---
@@ -287,6 +346,9 @@ export class PostgresKnowledgeRepository {
     if (query.docType !== undefined) {
       conditions.push(eq(sharedSchema.knowledgeDocuments.docType, query.docType));
     }
+    if (query.cursorCreatedAt !== undefined && query.cursorId !== undefined) {
+      conditions.push(sql`(${sharedSchema.knowledgeDocuments.createdAt}, ${sharedSchema.knowledgeDocuments.id}) < (${query.cursorCreatedAt}::timestamptz, ${query.cursorId}::uuid)`);
+    }
 
     const rows = await this.db
       .select({
@@ -296,7 +358,7 @@ export class PostgresKnowledgeRepository {
         termId: sharedSchema.knowledgeDocuments.termId,
         docType: sharedSchema.knowledgeDocuments.docType,
         title: sharedSchema.knowledgeDocuments.title,
-        docCreatedAt: sharedSchema.knowledgeDocuments.createdAt,
+        docCreatedAtMicro: sql<string>`to_char(${sharedSchema.knowledgeDocuments.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
         versionId: sharedSchema.knowledgeVersions.id,
         version: sharedSchema.knowledgeVersions.version,
         revision: sharedSchema.knowledgeVersions.revision,
@@ -331,7 +393,7 @@ export class PostgresKnowledgeRepository {
           termId: row.termId,
           docType: row.docType,
           title: row.title,
-          createdAt: row.docCreatedAt.toISOString(),
+          createdAt: row.docCreatedAtMicro,
         },
         currentVersion: {
           versionId: row.versionId,
@@ -349,13 +411,7 @@ export class PostgresKnowledgeRepository {
       });
     }
 
-    let ordered = [...latestByDoc.values()];
-    if (query.cursorCreatedAt !== undefined && query.cursorId !== undefined) {
-      ordered = ordered.filter((entry) =>
-        entry.document.createdAt < query.cursorCreatedAt!
-        || (entry.document.createdAt === query.cursorCreatedAt! && entry.document.id < query.cursorId!));
-    }
-
+    const ordered = [...latestByDoc.values()];
     const hasMore = ordered.length > query.limit;
     return { items: ordered.slice(0, query.limit), hasMore };
   }
@@ -485,9 +541,19 @@ export class PostgresKnowledgeRepository {
     if (query.departmentId !== undefined) docConditions.push(eq(sharedSchema.knowledgeDocuments.departmentId, query.departmentId));
     if (query.termId !== undefined) docConditions.push(eq(sharedSchema.knowledgeDocuments.termId, query.termId));
     if (query.docType !== undefined) docConditions.push(eq(sharedSchema.knowledgeDocuments.docType, query.docType));
+    if (query.cursorCreatedAt !== undefined && query.cursorId !== undefined) {
+      docConditions.push(sql`(${sharedSchema.knowledgeDocuments.createdAt}, ${sharedSchema.knowledgeDocuments.id}) < (${query.cursorCreatedAt}::timestamptz, ${query.cursorId}::uuid)`);
+    }
 
     const docs = await this.db
-      .select()
+      .select({
+        id: sharedSchema.knowledgeDocuments.id,
+        docType: sharedSchema.knowledgeDocuments.docType,
+        title: sharedSchema.knowledgeDocuments.title,
+        departmentId: sharedSchema.knowledgeDocuments.departmentId,
+        termId: sharedSchema.knowledgeDocuments.termId,
+        createdAtMicro: sql<string>`to_char(${sharedSchema.knowledgeDocuments.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      })
       .from(sharedSchema.knowledgeDocuments)
       .where(docConditions.length === 0 ? undefined : and(...docConditions))
       .orderBy(desc(sharedSchema.knowledgeDocuments.createdAt), desc(sharedSchema.knowledgeDocuments.id));
@@ -535,23 +601,17 @@ export class PostgresKnowledgeRepository {
       versionsByDoc.set(version.knowledgeDocumentId, list);
     }
 
-    let mapped: AdminKnowledgeDocument[] = docs
+    const mapped: AdminKnowledgeDocument[] = docs
       .map((doc) => ({
         id: doc.id,
         docType: doc.docType,
         title: doc.title,
         departmentId: doc.departmentId,
         termId: doc.termId,
-        createdAt: doc.createdAt.toISOString(),
+        createdAt: doc.createdAtMicro,
         versions: versionsByDoc.get(doc.id) ?? [],
       }))
       .filter((doc) => query.status === undefined || doc.versions.length > 0);
-
-    if (query.cursorCreatedAt !== undefined && query.cursorId !== undefined) {
-      mapped = mapped.filter((doc) =>
-        doc.createdAt < query.cursorCreatedAt!
-        || (doc.createdAt === query.cursorCreatedAt! && doc.id < query.cursorId!));
-    }
 
     const hasMore = mapped.length > query.limit;
     return { items: mapped.slice(0, query.limit), hasMore };
@@ -708,7 +768,11 @@ export class PostgresKnowledgeRepository {
         const effectiveFromChanged = input.effectiveFrom !== undefined && input.effectiveFrom !== current.effective_from;
         const effectiveToChanged = input.effectiveTo !== undefined && input.effectiveTo !== current.effective_to;
 
-        if (current.status === "published") {
+        if (current.status === "draft") {
+          if (input.status === "archived") {
+            throw conflict("Taslak sürüm yayımlanmadan arşivlenemez.", "INVALID_STATE_TRANSITION");
+          }
+        } else if (current.status === "published") {
           if (effectiveFromChanged || effectiveToChanged) {
             throw unprocessable("Yayımlanmış sürümün içeriği ve yürürlük tarihleri değiştirilemez.", "IMMUTABLE_VERSION");
           }
@@ -956,12 +1020,22 @@ export class PostgresKnowledgeRepository {
       conditions.push(eq(knowledgeSchema.faqCorrections.status, query.status));
     }
     if (query.cursorUpdatedAt !== undefined && query.cursorId !== undefined) {
-      const cursorDate = new Date(query.cursorUpdatedAt);
-      conditions.push(sql`(${knowledgeSchema.faqCorrections.updatedAt}, ${knowledgeSchema.faqCorrections.id}) < (${cursorDate}, ${query.cursorId}::uuid)`);
+      conditions.push(sql`(${knowledgeSchema.faqCorrections.updatedAt}, ${knowledgeSchema.faqCorrections.id}) < (${query.cursorUpdatedAt}::timestamptz, ${query.cursorId}::uuid)`);
     }
 
     const rows = await this.db
-      .select()
+      .select({
+        id: knowledgeSchema.faqCorrections.id,
+        departmentId: knowledgeSchema.faqCorrections.departmentId,
+        questionNormalized: knowledgeSchema.faqCorrections.questionNormalized,
+        correctedAnswer: knowledgeSchema.faqCorrections.correctedAnswer,
+        sourceKnowledgeVersionId: knowledgeSchema.faqCorrections.sourceKnowledgeVersionId,
+        piiScrubbed: knowledgeSchema.faqCorrections.piiScrubbed,
+        status: knowledgeSchema.faqCorrections.status,
+        approvedByUserId: knowledgeSchema.faqCorrections.approvedByUserId,
+        version: knowledgeSchema.faqCorrections.version,
+        updatedAtMicro: sql<string>`to_char(${knowledgeSchema.faqCorrections.updatedAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
+      })
       .from(knowledgeSchema.faqCorrections)
       .where(conditions.length === 0 ? undefined : and(...conditions))
       .orderBy(desc(knowledgeSchema.faqCorrections.updatedAt), desc(knowledgeSchema.faqCorrections.id))
@@ -980,7 +1054,7 @@ export class PostgresKnowledgeRepository {
         status: row.status,
         approvedByUserId: row.approvedByUserId,
         version: row.version,
-        updatedAt: row.updatedAt.toISOString(),
+        updatedAt: row.updatedAtMicro,
       })),
       hasMore,
     };
@@ -1641,6 +1715,29 @@ export class PostgresKnowledgeRepository {
     }));
   }
 
+  private async findEffectiveSettingValue(settingKey: SystemSettingKey, departmentId?: string): Promise<unknown | undefined> {
+    if (departmentId !== undefined) {
+      const result = await this.db.execute<{ value_json: unknown }>(sql`
+        SELECT value_json
+        FROM system_settings
+        WHERE setting_key = ${settingKey}
+          AND (department_id = ${departmentId}::uuid OR department_id IS NULL)
+        ORDER BY department_id NULLS LAST
+        LIMIT 1
+      `);
+      return result.rows[0]?.value_json;
+    }
+
+    const result = await this.db.execute<{ value_json: unknown }>(sql`
+      SELECT value_json
+      FROM system_settings
+      WHERE setting_key = ${settingKey}
+        AND department_id IS NULL
+      LIMIT 1
+    `);
+    return result.rows[0]?.value_json;
+  }
+
   private async upsertSetting(input: {
     settingKey: SystemSettingKey;
     departmentId: string | null;
@@ -1751,8 +1848,7 @@ export class PostgresKnowledgeRepository {
     if (query.action !== undefined) conditions.push(eq(baseSchema.auditEvents.action, query.action));
     if (query.targetType !== undefined) conditions.push(eq(baseSchema.auditEvents.targetType, query.targetType));
     if (query.cursorCreatedAt !== undefined && query.cursorId !== undefined) {
-      const cursorDate = new Date(query.cursorCreatedAt);
-      conditions.push(sql`(${baseSchema.auditEvents.createdAt}, ${baseSchema.auditEvents.id}) < (${cursorDate}, ${query.cursorId}::uuid)`);
+      conditions.push(sql`(${baseSchema.auditEvents.createdAt}, ${baseSchema.auditEvents.id}) < (${query.cursorCreatedAt}::timestamptz, ${query.cursorId}::uuid)`);
     }
 
     const rows = await this.db
@@ -1765,7 +1861,7 @@ export class PostgresKnowledgeRepository {
         targetId: baseSchema.auditEvents.targetId,
         departmentId: baseSchema.auditEvents.departmentId,
         requestId: baseSchema.auditEvents.requestId,
-        createdAt: baseSchema.auditEvents.createdAt,
+        createdAtMicro: sql<string>`to_char(${baseSchema.auditEvents.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
       })
       .from(baseSchema.auditEvents)
       .where(conditions.length === 0 ? undefined : and(...conditions))
@@ -1783,7 +1879,7 @@ export class PostgresKnowledgeRepository {
         targetId: row.targetId,
         departmentId: row.departmentId,
         requestId: row.requestId,
-        createdAt: row.createdAt.toISOString(),
+        createdAt: row.createdAtMicro,
       })),
       hasMore,
     };

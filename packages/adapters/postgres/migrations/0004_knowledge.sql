@@ -47,6 +47,10 @@ BEGIN
     RETURN OLD;
   END IF;
 
+  IF OLD.status = 'draft' AND NEW.status = 'archived' THEN
+    RAISE EXCEPTION 'draft knowledge_versions cannot transition directly to archived';
+  END IF;
+
   IF OLD.status IN ('published', 'archived') THEN
     IF NEW.id IS DISTINCT FROM OLD.id
       OR NEW.knowledge_document_id IS DISTINCT FROM OLD.knowledge_document_id

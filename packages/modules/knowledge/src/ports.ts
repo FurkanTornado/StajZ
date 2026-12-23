@@ -92,8 +92,20 @@ export type ScopePort = {
   departmentExists(departmentId: string): Promise<boolean>;
   departmentsExist(departmentIds: readonly string[]): Promise<boolean>;
   termExists(termId: string): Promise<boolean>;
-  policyVersionExists(policyVersionId: string): Promise<boolean>;
-  knowledgeVersionExists(versionId: string): Promise<boolean>;
+  findDepartmentScope(departmentId: string): Promise<{ id: string; institutionId: string } | null>;
+  findTermScope(termId: string): Promise<{ id: string; institutionId: string; startsAt: string; endsAt: string } | null>;
+  findPolicyVersionScope(policyVersionId: string): Promise<{
+    id: string;
+    departmentId: string;
+    effectiveFrom: string;
+    effectiveTo: string | null;
+  } | null>;
+  findKnowledgeVersionScope(versionId: string): Promise<{
+    versionId: string;
+    status: KnowledgeVersionStatus;
+    institutionId: string;
+    departmentId: string | null;
+  } | null>;
 };
 
 export type KnowledgePort = {
@@ -288,6 +300,7 @@ export type AdminUserPort = {
 
 export type SystemSettingPort = {
   listSettings(departmentId?: string): Promise<SystemSetting[]>;
+  findEffectiveSettingValue(settingKey: SystemSettingKey, departmentId?: string): Promise<unknown | undefined>;
   upsertSetting(input: {
     settingKey: SystemSettingKey;
     departmentId: string | null;

@@ -144,7 +144,10 @@ export function AdminSettingsPanel({ csrfToken }: { csrfToken: string | null }) 
               <Card key={mapKey} className="p-5">
                 <CardHeader>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <CardTitle className="text-lg">{meta.label}</CardTitle>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CardTitle className="text-lg">{meta.label}</CardTitle>
+                      {meta.unused && <StatusBadge tone="neutral">Henüz kullanılmıyor</StatusBadge>}
+                    </div>
                     <StatusBadge>Sürüm {item.version}</StatusBadge>
                   </div>
                   <CardDescription>{meta.hint} · Son güncelleme: {formatDateTime(item.updatedAt)}</CardDescription>

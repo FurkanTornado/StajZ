@@ -43,11 +43,22 @@ export function AdminRuleProfilesPanel({
   const [minWorkDays, setMinWorkDays] = useState("20");
   const [leadDays, setLeadDays] = useState("20");
 
+  const matchingPolicyVersions = policyVersions.filter((pv) => pv.departmentId === departmentId);
+
   useEffect(() => {
     if (departmentId.length === 0 && departments[0] !== undefined) setDepartmentId(departments[0].id);
     if (termId.length === 0 && terms[0] !== undefined) setTermId(terms[0].id);
-    if (policyVersionId.length === 0 && policyVersions[0] !== undefined) setPolicyVersionId(policyVersions[0].id);
-  }, [departments, terms, policyVersions, departmentId, termId, policyVersionId]);
+  }, [departments, terms, departmentId, termId]);
+
+  useEffect(() => {
+    if (matchingPolicyVersions.length === 0) {
+      if (policyVersionId.length > 0) setPolicyVersionId("");
+      return;
+    }
+    if (!matchingPolicyVersions.some((pv) => pv.id === policyVersionId)) {
+      setPolicyVersionId(matchingPolicyVersions[0]!.id);
+    }
+  }, [matchingPolicyVersions, policyVersionId]);
 
   const loadProfiles = useCallback(async () => {
     setLoading(true);
@@ -160,7 +171,7 @@ export function AdminRuleProfilesPanel({
               <div className="space-y-1.5">
                 <label htmlFor="rp-policy" className="text-sm font-semibold">Politika sürümü</label>
                 <select id="rp-policy" value={policyVersionId} onChange={(e) => setPolicyVersionId(e.target.value)} className={selectClassName} required>
-                  {policyVersions.map((pv) => (
+                  {matchingPolicyVersions.map((pv) => (
                     <option key={pv.id} value={pv.id}>{pv.profileName} · Sürüm {pv.version}</option>
                   ))}
                 </select>

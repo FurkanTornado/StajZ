@@ -1,7 +1,7 @@
 import type { AuditEventListResponse } from "@stajz/contracts";
 import type { ActorContext } from "@stajz/identity";
-import { badRequest, forbidden } from "./errors.js";
-import { decodeCursor, encodeCursor, normalizePageLimit } from "./pagination.js";
+import { forbidden } from "./errors.js";
+import { encodeCursor, normalizePageLimit, parseTimestampIdCursor } from "./pagination.js";
 import type { KnowledgeModulePorts } from "./ports.js";
 
 function assertAdmin(actor: ActorContext): void {
@@ -25,12 +25,9 @@ export class AuditEventService {
   ): Promise<AuditEventListResponse> {
     assertAdmin(actor);
     const limit = normalizePageLimit(query.limit);
-    const decoded = decodeCursor(query.cursor);
-    const cursorCreatedAt = typeof decoded?.createdAt === "string" ? decoded.createdAt : undefined;
-    const cursorId = typeof decoded?.id === "string" ? decoded.id : undefined;
-    if (decoded !== null && (cursorCreatedAt === undefined || cursorId === undefined)) {
-      throw badRequest("Sayfalama imleci geçersiz.");
-    }
+    const parsedCursor = parseTimestampIdCursor(query.cursor, "createdAt");
+    const cursorCreatedAt = parsedCursor?.timestamp;
+    const cursorId = parsedCursor?.id;
 
     const result = await this.ports.auditEvents.listAuditEvents({
       ...(query.actorUserId === undefined ? {} : { actorUserId: query.actorUserId }),

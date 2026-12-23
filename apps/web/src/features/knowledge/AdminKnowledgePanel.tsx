@@ -8,7 +8,7 @@ import type {
   KnowledgeVersionStatus,
 } from "@stajz/contracts";
 import { Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Input } from "@stajz/ui";
-import { requestJson } from "./api.js";
+import { buildQuery, requestJson } from "./api.js";
 import {
   ErrorNotice,
   selectClassName,
@@ -29,7 +29,10 @@ export function AdminKnowledgePanel({
   terms: AcademicTermSummary[];
 }) {
   const [documents, setDocuments] = useState<AdminKnowledgeDocument[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const [isConflict, setIsConflict] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -53,19 +56,26 @@ export function AdminKnowledgePanel({
     if (termId.length === 0 && terms[0] !== undefined) setTermId(terms[0].id);
   }, [departments, terms, departmentId, termId]);
 
-  const loadDocuments = useCallback(async () => {
-    setLoading(true);
+  const loadDocuments = useCallback(async (cursor?: string) => {
+    const append = cursor !== undefined;
+    if (append) setLoadingMore(true);
+    else setLoading(true);
     setError("");
     setIsConflict(false);
-    const result = await requestJson<AdminKnowledgeDocumentListResponse>("/api/v1/admin/knowledge/documents?limit=100", { noStore: true });
+    const query = buildQuery({ cursor });
+    const result = await requestJson<AdminKnowledgeDocumentListResponse>(`/api/v1/admin/knowledge/documents${query}`, { noStore: true });
     if (!result.ok) {
       setError(result.message);
       setIsConflict(result.isConflict);
       setLoading(false);
+      setLoadingMore(false);
       return;
     }
-    setDocuments(result.data.items);
+    setDocuments((prev) => (append ? [...prev, ...result.data.items] : result.data.items));
+    setNextCursor(result.data.nextCursor);
+    setHasMore(result.data.hasMore);
     setLoading(false);
+    setLoadingMore(false);
   }, []);
 
   useEffect(() => {
@@ -282,7 +292,7 @@ export function AdminKnowledgePanel({
                           Yayımla
                         </Button>
                       )}
-                      {(version.status === "draft" || version.status === "published") && (
+                      {version.status === "published" && (
                         <Button
                           variant="outline"
                           size="sm"
@@ -298,6 +308,14 @@ export function AdminKnowledgePanel({
               </CardContent>
             </Card>
           ))}
+
+          {hasMore && nextCursor !== null && (
+            <div>
+              <Button variant="outline" disabled={loadingMore} onClick={() => { void loadDocuments(nextCursor); }}>
+                {loadingMore ? "Yükleniyor…" : "Daha fazla göster"}
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </div>

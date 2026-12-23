@@ -73,7 +73,7 @@ export function verificationLabel(isVerified: boolean): string {
   return isVerified ? "Kurum onaylı" : "Kurum onayı bekliyor";
 }
 
-export function settingMeta(key: SystemSettingKey): { label: string; hint: string } {
+export function settingMeta(key: SystemSettingKey): { label: string; hint: string; unused?: boolean } {
   switch (key) {
     case "ai.external_data_transfer_enabled":
       return {
@@ -83,22 +83,24 @@ export function settingMeta(key: SystemSettingKey): { label: string; hint: strin
     case "ai.default_mode":
       return {
         label: "Yardımcı çalışma biçimi",
-        hint: "Deneme, yerel servis veya kapalı seçeneklerinden biri seçilir.",
+        hint: "Henüz kullanılmıyor; değer kaydedilir ancak çalışma biçimini şu an etkilemez.",
+        unused: true,
       };
     case "knowledge.default_page_size":
       return {
-        label: "Sayfa başına belge sayısı",
-        hint: "Bilgi merkezi listesinde bir seferde gösterilen belge sayısı.",
+        label: "Sayfa başına kayıt sayısı",
+        hint: "Bilgi merkezi ve cevap düzeltme listelerinde bir seferde gösterilen kayıt sayısı.",
       };
     case "calendar.unpublished_notice":
       return {
         label: "Açıklanmamış tarih uyarısı",
-        hint: "Kesinleşmemiş takvim maddelerinde gösterilen kısa açıklama.",
+        hint: "Kesinleşmemiş takvim maddelerinde herkese açık takvimde gösterilen açıklama.",
       };
     case "review.require_revision_reason":
       return {
         label: "Düzeltme isteğinde gerekçe zorunluluğu",
-        hint: "Komisyon düzeltme isterken açıklama yazmasını zorunlu kılar.",
+        hint: "Henüz kullanılmıyor; değer kaydedilir ancak inceleme akışını şu an etkilemez.",
+        unused: true,
       };
   }
 }

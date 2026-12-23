@@ -113,8 +113,8 @@ export function PublicCalendarPage() {
                   </CardDescription>
                 </CardHeader>
                 <CardContent>
-                  <p className="text-2xl font-semibold tracking-tight text-foreground">
-                    {item.isPublished ? formatIsoDate(item.eventDate) : "Tarih henüz açıklanmadı"}
+                  <p className="text-2xl font-semibold tracking-tight text-foreground break-words">
+                    {item.isPublished ? formatIsoDate(item.eventDate) : calendar.unpublishedNotice}
                   </p>
                 </CardContent>
               </Card>

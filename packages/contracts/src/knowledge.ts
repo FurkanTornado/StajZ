@@ -194,6 +194,7 @@ export const KnowledgeCalendarResponseSchema = Type.Object({
   departmentId: UuidSchema,
   termId: UuidSchema,
   isInstitutionVerified: Type.Boolean(),
+  unpublishedNotice: Type.String({ minLength: 1 }),
   items: Type.Array(CalendarEventPublicSchema),
 }, { additionalProperties: false });
 export type KnowledgeCalendarResponse = Static<typeof KnowledgeCalendarResponseSchema>;

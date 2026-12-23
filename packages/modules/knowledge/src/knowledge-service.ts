@@ -11,8 +11,8 @@ import type {
 } from "@stajz/contracts";
 import type { ActorContext } from "@stajz/identity";
 import { isEffectiveOnDate, isValidIsoDate, toIstanbulDateString } from "./date-utils.js";
-import { badRequest, forbidden, notFound, unprocessable, unsupportedMedia } from "./errors.js";
-import { decodeCursor, encodeCursor, normalizePageLimit } from "./pagination.js";
+import { forbidden, notFound, unprocessable, unsupportedMedia } from "./errors.js";
+import { DEFAULT_PAGE_LIMIT, encodeCursor, normalizePageLimit, parseTimestampIdCursor } from "./pagination.js";
 import type { KnowledgeModulePorts, MutationContext } from "./ports.js";
 
 function assertAdmin(actor: ActorContext): void {
@@ -42,6 +42,14 @@ export class KnowledgeService {
     return { departments, terms, policyVersions };
   }
 
+  private async resolveDefaultPageSize(departmentId?: string): Promise<number> {
+    const raw = await this.ports.systemSettings.findEffectiveSettingValue("knowledge.default_page_size", departmentId);
+    if (typeof raw === "number" && Number.isInteger(raw) && raw >= 1 && raw <= 100) {
+      return raw;
+    }
+    return DEFAULT_PAGE_LIMIT;
+  }
+
   async listPublicDocuments(
     query: {
       departmentId?: string;
@@ -52,13 +60,11 @@ export class KnowledgeService {
     },
     now: Date,
   ): Promise<KnowledgeDocumentListResponse> {
-    const limit = normalizePageLimit(query.limit);
-    const decoded = decodeCursor(query.cursor);
-    const cursorCreatedAt = typeof decoded?.createdAt === "string" ? decoded.createdAt : undefined;
-    const cursorId = typeof decoded?.id === "string" ? decoded.id : undefined;
-    if (decoded !== null && (cursorCreatedAt === undefined || cursorId === undefined)) {
-      throw badRequest("Sayfalama imleci geçersiz.");
-    }
+    const defaultLimit = query.limit === undefined ? await this.resolveDefaultPageSize(query.departmentId) : DEFAULT_PAGE_LIMIT;
+    const limit = normalizePageLimit(query.limit, defaultLimit);
+    const parsedCursor = parseTimestampIdCursor(query.cursor, "createdAt");
+    const cursorCreatedAt = parsedCursor?.timestamp;
+    const cursorId = parsedCursor?.id;
 
     const todayIstanbul = toIstanbulDateString(now);
     const result = await this.ports.knowledge.listPublicEffectiveDocuments({
@@ -101,11 +107,11 @@ export class KnowledgeService {
     if (doc === null) throw notFound("Belge bulunamadı.");
 
     const todayIstanbul = toIstanbulDateString(now);
-    // Taslak ve henüz yürürlüğe girmemiş sürümler kamuya açık ayrıntıda görünmez.
+    // Taslak ve yürürlük başlangıcı bugünden ileri olan hiçbir sürüm (durumu ne olursa olsun) açık uçta görünmez.
     const visibleVersions = doc.versions
       .filter((version) => {
         if (version.status === "draft") return false;
-        if (version.status === "published" && version.effectiveFrom > todayIstanbul) return false;
+        if (version.effectiveFrom > todayIstanbul) return false;
         return true;
       })
       .sort((left, right) => right.version - left.version);
@@ -199,13 +205,11 @@ export class KnowledgeService {
     },
   ): Promise<AdminKnowledgeDocumentListResponse> {
     assertAdmin(actor);
-    const limit = normalizePageLimit(query.limit);
-    const decoded = decodeCursor(query.cursor);
-    const cursorCreatedAt = typeof decoded?.createdAt === "string" ? decoded.createdAt : undefined;
-    const cursorId = typeof decoded?.id === "string" ? decoded.id : undefined;
-    if (decoded !== null && (cursorCreatedAt === undefined || cursorId === undefined)) {
-      throw badRequest("Sayfalama imleci geçersiz.");
-    }
+    const defaultLimit = query.limit === undefined ? await this.resolveDefaultPageSize(query.departmentId) : DEFAULT_PAGE_LIMIT;
+    const limit = normalizePageLimit(query.limit, defaultLimit);
+    const parsedCursor = parseTimestampIdCursor(query.cursor, "createdAt");
+    const cursorCreatedAt = parsedCursor?.timestamp;
+    const cursorId = parsedCursor?.id;
 
     const result = await this.ports.knowledge.listAdminDocuments({
       ...(query.departmentId === undefined ? {} : { departmentId: query.departmentId }),

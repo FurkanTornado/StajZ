@@ -7,8 +7,8 @@ import type {
   UpdateAdminUserRolesBody,
 } from "@stajz/contracts";
 import type { ActorContext } from "@stajz/identity";
-import { badRequest, forbidden, notFound, unprocessable } from "./errors.js";
-import { decodeCursor, encodeCursor, normalizePageLimit } from "./pagination.js";
+import { forbidden, notFound, unprocessable } from "./errors.js";
+import { encodeCursor, normalizePageLimit, parseHandleIdCursor } from "./pagination.js";
 import type { KnowledgeModulePorts, MutationContext } from "./ports.js";
 
 function assertAdmin(actor: ActorContext): void {
@@ -84,12 +84,9 @@ export class AdminUserService {
   ): Promise<AdminUserListResponse> {
     assertAdmin(actor);
     const limit = normalizePageLimit(query.limit);
-    const decoded = decodeCursor(query.cursor);
-    const cursorHandle = typeof decoded?.accountHandle === "string" ? decoded.accountHandle : undefined;
-    const cursorId = typeof decoded?.id === "string" ? decoded.id : undefined;
-    if (decoded !== null && (cursorHandle === undefined || cursorId === undefined)) {
-      throw badRequest("Sayfalama imleci geçersiz.");
-    }
+    const parsedCursor = parseHandleIdCursor(query.cursor);
+    const cursorHandle = parsedCursor?.accountHandle;
+    const cursorId = parsedCursor?.id;
 
     const result = await this.ports.adminUsers.listUsers({
       ...(query.role === undefined ? {} : { role: query.role }),

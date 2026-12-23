@@ -29,7 +29,10 @@ export function FaqCorrectionsPage({ context, embedded = false }: { context: Pag
   const [statusFilter, setStatusFilter] = useState<"" | FaqCorrectionStatus>("");
   const [departmentFilter, setDepartmentFilter] = useState("");
   const [items, setItems] = useState<FaqCorrection[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const [isConflict, setIsConflict] = useState(false);
   const [feedback, setFeedback] = useState("");
@@ -64,24 +67,30 @@ export function FaqCorrectionsPage({ context, embedded = false }: { context: Pag
     return () => { active = false; };
   }, [isAdmin, assignedDepts.join(",")]);
 
-  const loadItems = useCallback(async () => {
-    setLoading(true);
+  const loadItems = useCallback(async (cursor?: string) => {
+    const append = cursor !== undefined;
+    if (append) setLoadingMore(true);
+    else setLoading(true);
     setError("");
     setIsConflict(false);
     const query = buildQuery({
       status: statusFilter || undefined,
       departmentId: departmentFilter || undefined,
-      limit: 50,
+      cursor,
     });
     const result = await requestJson<FaqCorrectionListResponse>(`/api/v1/knowledge/faq-corrections${query}`, { noStore: true });
     if (!result.ok) {
       setError(result.message);
       setIsConflict(result.isConflict);
       setLoading(false);
+      setLoadingMore(false);
       return;
     }
-    setItems(result.data.items);
+    setItems((prev) => (append ? [...prev, ...result.data.items] : result.data.items));
+    setNextCursor(result.data.nextCursor);
+    setHasMore(result.data.hasMore);
     setLoading(false);
+    setLoadingMore(false);
   }, [statusFilter, departmentFilter]);
 
   useEffect(() => {
@@ -197,7 +206,17 @@ export function FaqCorrectionsPage({ context, embedded = false }: { context: Pag
             </div>
             <div className="space-y-1.5">
               <label htmlFor="faq-new-a" className="text-sm font-semibold">Düzeltilmiş yanıt</label>
-              <textarea id="faq-new-a" value={answer} onChange={(e) => setAnswer(e.target.value)} className={textareaClassName} placeholder="Kısa ve kaynağa dayalı yanıt yazın." required />
+              <textarea
+                id="faq-new-a"
+                value={answer}
+                onChange={(e) => {
+                  setAnswer(e.target.value);
+                  setPiiScrubbed(false);
+                }}
+                className={textareaClassName}
+                placeholder="Kısa ve kaynağa dayalı yanıt yazın."
+                required
+              />
             </div>
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:gap-6">
               <label className="inline-flex min-h-11 items-center gap-2 text-sm font-medium">
@@ -269,7 +288,16 @@ export function FaqCorrectionsPage({ context, embedded = false }: { context: Pag
                   <form className="space-y-4" onSubmit={(event) => { void handleSaveEdit(event); }}>
                     <div className="space-y-1.5">
                       <label htmlFor={`edit-ans-${item.id}`} className="text-sm font-semibold">Düzeltilmiş yanıt</label>
-                      <textarea id={`edit-ans-${item.id}`} value={editAnswer} onChange={(e) => setEditAnswer(e.target.value)} className={textareaClassName} required />
+                      <textarea
+                        id={`edit-ans-${item.id}`}
+                        value={editAnswer}
+                        onChange={(e) => {
+                          setEditAnswer(e.target.value);
+                          setEditPii(false);
+                        }}
+                        className={textareaClassName}
+                        required
+                      />
                     </div>
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                       <div className="space-y-1.5">
@@ -303,6 +331,14 @@ export function FaqCorrectionsPage({ context, embedded = false }: { context: Pag
               </CardContent>
             </Card>
           ))}
+
+          {hasMore && nextCursor !== null && (
+            <div>
+              <Button variant="outline" disabled={loadingMore} onClick={() => { void loadItems(nextCursor); }}>
+                {loadingMore ? "Yükleniyor…" : "Daha fazla göster"}
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </div>

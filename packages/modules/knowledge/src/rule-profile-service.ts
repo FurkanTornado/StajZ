@@ -68,19 +68,31 @@ export class RuleProfileService {
       return { parameterKey, value, unit };
     });
 
-    const [departmentOk, termOk, policyOk] = await Promise.all([
-      this.ports.scopes.departmentExists(input.departmentId),
-      this.ports.scopes.termExists(input.termId),
-      this.ports.scopes.policyVersionExists(input.policyVersionId),
+    const [department, term, policy] = await Promise.all([
+      this.ports.scopes.findDepartmentScope(input.departmentId),
+      this.ports.scopes.findTermScope(input.termId),
+      this.ports.scopes.findPolicyVersionScope(input.policyVersionId),
     ]);
-    if (!departmentOk || !termOk || !policyOk) {
+    if (department === null || term === null || policy === null) {
       throw unprocessable("Bölüm, dönem veya politika sürümü bulunamadı.");
+    }
+    if (term.institutionId !== department.institutionId) {
+      throw unprocessable("Seçilen akademik dönem bu bölümün kurumuna ait değil.", "SCOPE_MISMATCH");
+    }
+    if (policy.departmentId !== department.id) {
+      throw unprocessable("Seçilen politika sürümü bu bölüme ait değil.", "SCOPE_MISMATCH");
+    }
+    if (policy.effectiveFrom > term.endsAt || (policy.effectiveTo !== null && policy.effectiveTo < term.startsAt)) {
+      throw unprocessable("Politika sürümünün geçerlilik dönemi seçilen akademik dönemle örtüşmüyor.", "SCOPE_MISMATCH");
     }
 
     if (input.baseRuleSetVersionId !== undefined) {
       const base = await this.ports.ruleProfiles.findRuleProfileById(input.baseRuleSetVersionId);
       if (base === null) {
         throw unprocessable("Temel alınan kural profili bulunamadı.");
+      }
+      if (base.departmentId !== department.id) {
+        throw unprocessable("Temel alınan kural profili aynı bölüme ait olmalıdır.", "SCOPE_MISMATCH");
       }
     }
 
