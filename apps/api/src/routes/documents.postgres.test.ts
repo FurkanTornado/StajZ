@@ -137,7 +137,7 @@ async function withHarness(work: (h: Awaited<ReturnType<typeof createHarness>>) 
 }
 
 suite.sequential("belge API ve PostgreSQL", () => {
-  it("kabul edilen biçimleri ve ret sonrası temizliği doğrular", async () => withHarness(async h => {
+  it("[AC-01-S1, AC-07-S1] yükleme, job, mock etiketi, ret sonrası sürüm ve depolama temizliğini doğrular", async () => withHarness(async h => {
     const supportFiles: Array<[string, string, Uint8Array]> = [
       ["support.pdf", "application/pdf", buildSyntheticPdf({ pages: [[{ text: "Sentetik PDF", x: 30, y: 700 }]] })],
       ["support.jpg", "image/jpeg", buildSyntheticJpeg(80, 80)],
@@ -178,7 +178,7 @@ suite.sequential("belge API ve PostgreSQL", () => {
     expect(await storageFileCount(h.directory)).toBe(before.files);
   }));
 
-  it("sözleşme düz alanlarını, filtreleri ve en son terminal analiz kaynağını doğrular", async () => withHarness(async h => {
+  it("[AC-01-S2] sürüm geçmişini ve eski analiz sonucunun güncel sonucu ezememesini doğrular", async () => withHarness(async h => {
     const versionFindings = await h.app.inject({ method: "GET", url: `/api/v1/document-versions/${h.versionId}/findings`, headers: h.headers(h.student) });
     expect(versionFindings.json()).toMatchObject({ documentVersionId: h.versionId, isCurrentVersion: true,
       ruleSetVersionId: expect.any(String), items: [{ findingId: expect.any(String), ruleId: "SYNTHETIC-01",

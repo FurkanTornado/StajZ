@@ -20,7 +20,7 @@ function cookie(headers: Record<string,unknown>, name: string) {
   return entry.split(";")[0]!;
 }
 describe.skipIf(!process.env.TEST_DATABASE_URL)("komisyon ve bildirimler PostgreSQL", () => {
-  it("iki güncel sürüm bariyeri, karar atomikliği, gizlilik ve tekrarları doğrular", async () => {
+  it("[AC-02-S1, AC-02-S2, AC-03-S2, AC-05-S2] komisyon akışını, insan incelemesini ve iç not gizliliğini doğrular", async () => {
     const db = createDatabase(process.env.TEST_DATABASE_URL!);
     const name = (await db.pool.query("SELECT current_database() AS name")).rows[0].name as string;
     if (!name.startsWith("stajz_test_")) { await db.pool.end(); throw new Error("Test veritabanı gerekli."); }

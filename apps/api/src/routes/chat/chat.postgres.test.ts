@@ -116,7 +116,7 @@ function fetchCookie(headers: Headers, name = "stajz_session"): string {
 }
 
 postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE with PostgreSQL", () => {
-  it("A: enforces pre-filter BEFORE ranking and LIMIT=1, Europe/Istanbul date, and Turkish search", async () => {
+  it("[AC-05-S1] enforces source pre-filter, active versions, citations, and Turkish retrieval", async () => {
     if (databaseUrl === undefined) return;
     const database = createDatabase(databaseUrl);
     const { pool } = database;
@@ -590,7 +590,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
     }
   });
 
-  it("B, C, D, F: verifies auth/IDOR/admin/CSRF, append-only DB triggers, archive citation persistence, and feedback", async () => {
+  it("[AC-05-S1, AC-06-S2, AC-07-S1] verifies source history, session isolation, and mock AI labels", async () => {
     if (databaseUrl === undefined) return;
     const database = createDatabase(databaseUrl);
     const { db, pool } = database;
@@ -978,7 +978,7 @@ postgresSuite("chat retrieval, authorization, persistence, and real-HTTP SSE wit
     }
   });
 
-  it("E & G: tests real HTTP SSE on port 3103, concurrency 409, client disconnect abort, disabled mode, error, and timeout", async () => {
+  it("[AC-07-S1] tests real HTTP SSE, concurrency, abort, disabled chatbot, and provider labels", async () => {
     if (databaseUrl === undefined) return;
     const database = createDatabase(databaseUrl);
     const { db, pool } = database;

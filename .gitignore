@@ -66,3 +66,5 @@ service-account*.json
 /redis-data/
 *.pid
 .local-storage/
+/tests/playwright-report/
+/tests/test-results/

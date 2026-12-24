@@ -28,7 +28,7 @@ describe("EK-1 K rule fixtures", () => {
     });
   }
 
-  it("returns the same result twice for the same data and profile versions", () => {
+  it("[AC-03-S1] returns the same result twice for the same data and profile versions", () => {
     const fixture = ruleFixtures.find((candidate) => candidate.id === "FX-EK1-26-G01");
     expect(fixture).toBeDefined();
     const input = { values: { ...baseValues, ...fixture?.overrides } };

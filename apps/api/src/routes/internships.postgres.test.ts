@@ -22,7 +22,7 @@ async function login(app: ReturnType<typeof buildApiApp>, accountHandle: string)
   return { cookie:cookie(response.headers,"stajz_session"), csrf:response.json().csrfToken as string };
 }
 suite("başvuru API ve PostgreSQL", () => {
-  it("sahipliği, CSRF, sürümü, tekrarları ve değişmez olayları doğrular", async () => {
+  it("[AC-04-S1, AC-04-S2] AI uyarısıyla tekrar güvenli gönderim ve kesin engelin API'de reddini doğrular", async () => {
     if (!url) return;
     const db = createDatabase(url);
     const name = (await db.pool.query("SELECT current_database() AS name")).rows[0].name as string;
@@ -156,6 +156,26 @@ suite("başvuru API ve PostgreSQL", () => {
         const audits = await db.pool.query("SELECT action,metadata FROM audit_events WHERE target_id=$1",[draftId]);
         expect(audits.rows).toEqual([{action:"application.submitted",metadata:{}},{action:"application.submitted",metadata:{}}]);
       } finally { await evidenceApp.close(); }
+      const blockingApp = buildApiApp({
+        config:{nodeEnv:"test",host:"127.0.0.1",port:3101,appOrigin:"http://127.0.0.1:5201",
+          demoScenariosEnabled:true,sessionCookieName:"stajz_session",sessionCookieSecure:false,sessionTtlSeconds:3600,logLevel:"silent"},
+        identityRepository, identityProvider:new ScenarioIdentityProvider(identityRepository),
+        routeModules:[createInternshipRoutes(db, { async read() {
+          return { documentsSummary:[], documentsReady:true, blocksSubmission:true, blockingIssuesCount:1,
+            aiWarningsCount:1, uncertainCount:0, technicalErrorCount:0 };
+        } })],
+      });
+      try {
+        const blockedDraft = await blockingApp.inject({method:"POST",url:"/api/v1/applications",headers:headers(a,randomUUID()),payload:input});
+        expect(blockedDraft.statusCode).toBe(201);
+        const blockedId = blockedDraft.json().id as string;
+        const blockedSubmit = await blockingApp.inject({method:"POST",url:`/api/v1/applications/${blockedId}/submit`,
+          headers:headers(a,randomUUID()),payload:{expectedVersion:1,acknowledgeAiWarnings:true}});
+        expect(blockedSubmit.statusCode).toBe(422);
+        expect(blockedSubmit.json().error.code).toBe("SUBMISSION_BLOCKED");
+        expect((await blockingApp.inject({method:"GET",url:`/api/v1/applications/${blockedId}`,headers:headers(a)})).json())
+          .toMatchObject({status:"TASLAK",canSubmit:false,blockingIssuesCount:1,aiWarningsCount:1});
+      } finally { await blockingApp.close(); }
       const isolatedType = "zorunlu_yaz_" + randomUUID().slice(0, 8);
       const originalBinding = randomUUID();
       const replacement = randomUUID();

@@ -1,30 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { TestDatabaseHelper } from "@stajz/testkit";
+import { assertOwnedDatabase, createDatabase } from "../../packages/adapters/postgres/src/database.js";
 
-const runLocalPgSmoke = process.env.STAJZ_TEST_PG === "1";
+const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+if (!testDatabaseUrl) console.warn("[NOT_RUN] PostgreSQL ownership guard requires TEST_DATABASE_URL.");
 
-describe("local PostgreSQL TestDatabaseHelper smoke (opt-in via STAJZ_TEST_PG=1)", () => {
-  it.skipIf(!runLocalPgSmoke)(
-    "creates and drops only its own stajz_test_ database",
-    async () => {
-      const port = process.env.STAJZ_POSTGRES_PORT === undefined
-        ? undefined
-        : Number(process.env.STAJZ_POSTGRES_PORT);
-      const helper = new TestDatabaseHelper({
-        ...(process.env.STAJZ_POSTGRES_HOST === undefined ? {} : { host: process.env.STAJZ_POSTGRES_HOST }),
-        ...(port === undefined || Number.isNaN(port) ? {} : { port }),
-        ...(process.env.STAJZ_POSTGRES_USER === undefined ? {} : { user: process.env.STAJZ_POSTGRES_USER }),
-      });
-      const suffix = `smoke_${process.pid}`;
-      const db = await helper.create(suffix);
-      try {
-        const result = await db.query("SELECT current_database();");
-        expect(result.stdout.trim()).toBe(db.name);
-        expect(db.name.startsWith("stajz_test_")).toBe(true);
-      } finally {
-        await helper.dropAllCreated();
-      }
-      expect(helper.getCreatedDatabases()).toEqual([]);
-    },
-  );
+describe.skipIf(!testDatabaseUrl)("integration test database ownership", () => {
+  it("accepts only the configured task-owned stajz_test_ database", async () => {
+    const database = createDatabase(testDatabaseUrl!);
+    try {
+      const name = await assertOwnedDatabase(database.pool);
+      expect(name).toMatch(/^stajz_test_/);
+      const health = await database.pool.query("SELECT 1 AS healthy");
+      expect(health.rows[0]?.healthy).toBe(1);
+    } finally {
+      await database.pool.end();
+    }
+  });
 });

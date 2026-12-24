@@ -128,7 +128,7 @@ function parseSse(raw: string): ParsedSseEvent[] {
 }
 
 postgresSuite("G10-P02 real PostgreSQL: personal tools, ToolCallAudit, persistent turns, multi-process crash, and feedback queue", () => {
-  it("1. enforces student-only read-only personal tools, ToolCallAudit immutability, and security denials", async () => {
+  it("[AC-05-S2] enforces prompt-injection-safe personal tools and immutable ToolCallAudit", async () => {
     if (databaseUrl === undefined) return;
     const database = createDatabase(databaseUrl);
     const { db, pool } = database;
