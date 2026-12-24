@@ -8,6 +8,7 @@
     "start": "tsx src/server.ts"
   },
   "dependencies": {
+    "@stajz/adapter-ai": "workspace:*",
     "@stajz/adapter-documents": "workspace:*",
     "@stajz/documents": "workspace:*",
     "@stajz/postgres": "workspace:*",

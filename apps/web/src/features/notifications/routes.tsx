@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import type { FeatureRoute, PageContext } from "../../routing.js";
 import { api, refreshNotifications, type NotificationPage, type NotificationItem } from "./api.js";
 
-export function NotificationLink({ pathname }: { pathname:string }) {
+export function NotificationLink({ pathname,navigate }: { pathname:string; navigate:(path:string) => void }) {
   const [count,setCount] = useState(0);
   useEffect(() => {
     let active = true;
@@ -12,7 +12,11 @@ export function NotificationLink({ pathname }: { pathname:string }) {
     window.addEventListener("notifications-changed",load);
     return () => { active = false; clearInterval(timer); window.removeEventListener("notifications-changed",load); };
   },[pathname]);
-  return <a href="/bildirimler" className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-semibold text-white"
+  return <a href="/bildirimler" onClick={event => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    navigate("/bildirimler");
+  }} className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-semibold text-white"
     aria-label={`Bildirimler, ${count} okunmamış`}>Bildirimler <span className="ml-2 rounded-full bg-accent px-2 py-1 text-xs text-accent-foreground">{count}</span></a>;
 }
 

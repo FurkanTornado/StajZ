@@ -121,6 +121,9 @@ importers:
 
   apps/worker:
     dependencies:
+      '@stajz/adapter-ai':
+        specifier: workspace:*
+        version: link:../../packages/adapters/ai
       '@stajz/adapter-documents':
         specifier: workspace:*
         version: link:../../packages/adapters/documents

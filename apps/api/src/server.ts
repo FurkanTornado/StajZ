@@ -19,7 +19,7 @@ const chatProvider = createAppChatProviderFromEnv();
 const databaseUrl = process.env.DATABASE_URL;
 if (databaseUrl === undefined || databaseUrl.length === 0) throw new Error("DATABASE_URL zorunludur.");
 
-const database = createDatabase(databaseUrl);
+const database = createDatabase(databaseUrl, "stajz_api");
 const { db, pool } = database;
 const identityRepository = new PostgresIdentityRepository(db);
 const identityProvider = new ScenarioIdentityProvider(identityRepository);

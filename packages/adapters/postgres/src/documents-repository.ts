@@ -198,7 +198,7 @@ export class PostgresDocumentsRepository implements DocumentRepository {
       WHERE id=$1 AND status IN ('queued','running') RETURNING started_at::text AS attempt`, [runId,jobId]);
     return result.rows[0]?.attempt ?? null;
   }
-  async completeAnalysis(runId: string, findings: readonly Finding[], requiresHumanReview: boolean, attempt?: string): Promise<void> {
+  async completeAnalysis(runId: string, findings: readonly Finding[], requiresHumanReview: boolean, attempt?: string, aiExecution?: AiExecution): Promise<void> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -215,12 +215,15 @@ export class PostgresDocumentsRepository implements DocumentRepository {
             finding.aiExecution ? JSON.stringify(finding.aiExecution) : null,finding.expected ?? null,finding.observed ?? null,finding.explanation,locationId]);
       }
       await client.query("UPDATE analysis_runs SET is_latest_for_version=false WHERE document_version_id=$1 AND id<>$2", [run.document_version_id,runId]);
-      await client.query("UPDATE analysis_runs SET status='completed',is_active=false,is_latest_for_version=true,requires_human_review=$2,completed_at=now(),error_summary=NULL WHERE id=$1", [runId,requiresHumanReview]);
+      const findingExecution = findings.find((finding) => finding.aiExecution !== undefined)?.aiExecution;
+      const shouldUpdateExecution = aiExecution !== undefined || findingExecution !== undefined;
+      const actualExecution = aiExecution ?? findingExecution;
+      await client.query("UPDATE analysis_runs SET status='completed',is_active=false,is_latest_for_version=true,requires_human_review=$2,ai_execution=CASE WHEN $3 THEN $4::jsonb ELSE ai_execution END,completed_at=now(),error_summary=NULL WHERE id=$1", [runId,requiresHumanReview,shouldUpdateExecution,actualExecution === undefined ? null : JSON.stringify(actualExecution)]);
       await client.query("COMMIT");
     } catch (error) { await client.query("ROLLBACK"); throw error; }
     finally { client.release(); }
   }
-  async failAnalysis(runId: string, message: string, retry = false, attempt?: string): Promise<void> {
+  async failAnalysis(runId: string, message: string, retry = false, attempt?: string, aiExecution?: AiExecution): Promise<void> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -230,9 +233,11 @@ export class PostgresDocumentsRepository implements DocumentRepository {
         await client.query("COMMIT");
         return;
       }
+      const executionForRun = aiExecution === undefined ? run.ai_execution : aiExecution;
+      const executionJson = JSON.stringify(executionForRun);
       if (retry) {
         await client.query(`UPDATE analysis_runs SET status='queued',is_active=true,requires_human_review=false,error_summary=NULL,
-          started_at=NULL,completed_at=NULL,is_latest_for_version=false WHERE id=$1`, [runId]);
+          ai_execution=$2::jsonb,started_at=NULL,completed_at=NULL,is_latest_for_version=false WHERE id=$1`, [runId,executionJson]);
       } else {
         const locationId = randomUUID();
         await client.query("INSERT INTO evidence_locations(id,document_version_id,kind,location_json) VALUES($1,$2,'document','{\"kind\":\"document\"}'::jsonb)",
@@ -241,10 +246,10 @@ export class PostgresDocumentsRepository implements DocumentRepository {
           blocks_submission,requires_human_review,ai_execution,explanation,evidence_location_id)
           VALUES($1,$2,$3,'ANALYSIS-TECHNICAL-ERROR','system-v1','technical_error','system',false,true,$4::jsonb,$5,$6)
           ON CONFLICT (analysis_run_id,rule_id) DO NOTHING`,
-          [randomUUID(),runId,run.document_version_id,JSON.stringify(run.ai_execution),message.slice(0,300),locationId]);
+          [randomUUID(),runId,run.document_version_id,executionJson,message.slice(0,300),locationId]);
         await client.query("UPDATE analysis_runs SET is_latest_for_version=false WHERE document_version_id=$1 AND id<>$2", [run.document_version_id,runId]);
         await client.query(`UPDATE analysis_runs SET status='failed',is_active=false,is_latest_for_version=true,requires_human_review=true,
-          error_summary=$2,completed_at=now() WHERE id=$1`, [runId,message.slice(0,300)]);
+          ai_execution=$3::jsonb,error_summary=$2,completed_at=now() WHERE id=$1`, [runId,message.slice(0,300),executionJson]);
       }
       await client.query("COMMIT");
     } catch (error) { await client.query("ROLLBACK").catch(() => undefined); throw error; }

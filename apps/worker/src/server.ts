@@ -1,14 +1,16 @@
 import "dotenv/config";
 import { PgBoss } from "pg-boss";
 import { createDocumentStorage } from "@stajz/adapter-documents";
-import { createMockAiTaskProfiles, createMockOcrPort, createMockStructuredExtractionPort, createMockVisionReviewPort, verifyDocument } from "@stajz/documents";
+import { verifyDocument } from "@stajz/documents";
 import { createDatabase, connectAnalysisLease, DOCUMENT_ANALYSIS_QUEUE_OPTIONS, DOCUMENT_ANALYSIS_RETRY_LIMIT, PostgresDocumentsRepository, reconcileApplications, PgBossDocumentAnalysisQueue } from "@stajz/postgres";
 import type { DocumentType } from "@stajz/contracts";
 import { isPermanentAnalysisError } from "./analysis-errors.js";
+import { createWorkerAiConfig } from "./ai-config.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL zorunludur.");
-const { pool } = createDatabase(databaseUrl);
+const workerConfiguredExecution = createWorkerAiConfig().configuredExecution;
+const { pool } = createDatabase(databaseUrl, "stajz_worker");
 const repository = new PostgresDocumentsRepository(pool);
 const storage = createDocumentStorage(process.env);
 const boss = new PgBoss({ connectionString: databaseUrl });
@@ -34,9 +36,9 @@ await boss.work<{ analysisRunId: string }>("document-analysis", { batchSize: 1 }
     if (!attempt) return;
     try {
       const input = await repository.analysisInput(runId);
-      if (!input) { await repository.failAnalysis(runId, "Analiz kaydı bulunamadı.", false, attempt); return; }
+      if (!input) { await repository.failAnalysis(runId, "Analiz kaydı bulunamadı.", false, attempt, workerConfiguredExecution); return; }
       if (input.application_document_type !== "EK-1") {
-        await repository.completeAnalysis(runId, [], false, attempt);
+        await repository.completeAnalysis(runId, [], false, attempt, workerConfiguredExecution);
         return;
       }
       const bytes = await storage.get({ bucket: input.bucket, key: input.storage_key });
@@ -46,7 +48,7 @@ await boss.work<{ analysisRunId: string }>("document-analysis", { batchSize: 1 }
         const parsed = Number(rules.find((rule) => rule.parameterKey === key)?.value);
         return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
       };
-      const profiles = createMockAiTaskProfiles(String(input.analysis_profile_version));
+      const workerAiConfig = createWorkerAiConfig(process.env, String(input.analysis_profile_version));
       const result = await verifyDocument({
         bytes, document, filename: input.file_name_safe, declaredMimeType: input.mime_type,
         uploadedAt: new Date(input.uploaded_at).toISOString(),
@@ -55,16 +57,22 @@ await boss.work<{ analysisRunId: string }>("document-analysis", { batchSize: 1 }
             requiredInternshipWorkdays: readRule("EK1-26", 20), submissionLeadTimeDays: readRule("EK1-21", 20), dependentRuleInputStatus: "uncertain" },
           calendar: { internshipWindows: [] }, holidays: [], evaluationDate: new Date().toISOString().slice(0, 10),
         },
-        ai: { profiles, ocr: createMockOcrPort(), extraction: createMockStructuredExtractionPort(), vision: createMockVisionReviewPort() },
+        ai: workerAiConfig.verificationAi,
       });
       if (result.outcome === "rejected") {
-        await repository.failAnalysis(runId, "Belge güvenli okuyucuda doğrulanamadı.", false, attempt);
+        await repository.failAnalysis(runId, "Belge güvenli okuyucuda doğrulanamadı.", false, attempt, workerConfiguredExecution);
         return;
       }
-      await repository.completeAnalysis(runId, result.findings, result.summary.requiresHumanReview, attempt);
+      await repository.completeAnalysis(
+        runId,
+        result.findings,
+        result.summary.requiresHumanReview,
+        attempt,
+        result.summary.aiExecutions[0] ?? workerConfiguredExecution,
+      );
     } catch (error) {
       const permanent = isPermanentAnalysisError(error);
-      await repository.failAnalysis(runId, "Belge analizi teknik nedenle tamamlanamadı.", !permanent && job.retryCount < DOCUMENT_ANALYSIS_RETRY_LIMIT, attempt);
+      await repository.failAnalysis(runId, "Belge analizi teknik nedenle tamamlanamadı.", !permanent && job.retryCount < DOCUMENT_ANALYSIS_RETRY_LIMIT, attempt, workerConfiguredExecution);
       if (permanent) return;
       throw new Error("Belge analizi teknik nedenle tamamlanamadı.");
     }

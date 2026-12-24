@@ -186,7 +186,7 @@ function Shell({ user, pathname, navigate, onLogout, children }: ShellProps) {
                   {link.label}
                 </a>
               ))}
-              {user && <NotificationLink pathname={pathname} />}
+              {user && <NotificationLink pathname={pathname} navigate={navigate} />}
             </nav>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-3 sm:border-0 sm:pt-0">
