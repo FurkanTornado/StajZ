@@ -108,7 +108,7 @@ function defaultAi() {
 }
 
 describe("layered document verification pipeline (mock)", () => {
-  it("verifies a complete synthetic PDF with K, M and P rules, exact page regions, and mock labels", async () => {
+  it("[AC-03-S1] verifies K/M/P rules, inactive rule exclusion, EK1-00 handling, and mock labels", async () => {
     const bytes = buildSyntheticPdf({ pages: [asciiPdfLines()] });
     const input = {
       bytes,
@@ -126,6 +126,7 @@ describe("layered document verification pipeline (mock)", () => {
     expect(first.findings).toHaveLength(25);
     expect(first.findings.every((f) => isFinding(f))).toBe(true);
     expect(first.findings.some((f) => INACTIVE_RULE_IDS.includes(f.ruleId as "EK1-23" | "EK1-24"))).toBe(false);
+    expect(first.findings.some((f) => f.ruleId === "EK1-00")).toBe(true);
     expect(first.summary.passCount).toBe(25);
     expect(first.summary.blockingRuleIds).toEqual([]);
 

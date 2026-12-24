@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isFinding } from "@stajz/contracts";
-import { evaluateRule } from "@stajz/rules";
+import { evaluateRule, K_RULE_IDS } from "@stajz/rules";
 import { baseValues, makeRuleContext, ruleFixtures } from "./fixtures/rule-fixtures.js";
 
 describe("EK-1 K rule fixtures", () => {
@@ -29,11 +29,21 @@ describe("EK-1 K rule fixtures", () => {
   }
 
   it("[AC-03-S1] returns the same result twice for the same data and profile versions", () => {
-    const fixture = ruleFixtures.find((candidate) => candidate.id === "FX-EK1-26-G01");
-    expect(fixture).toBeDefined();
-    const input = { values: { ...baseValues, ...fixture?.overrides } };
-    const context = makeRuleContext(fixture!);
-    expect(evaluateRule("EK1-26", input, context)).toEqual(evaluateRule("EK1-26", input, context));
+    const workdayFixture = ruleFixtures.find((candidate) => candidate.id === "FX-EK1-26-G01");
+    const leadTimeFixture = ruleFixtures.find((candidate) => candidate.id === "FX-EK1-21-G01");
+    expect(workdayFixture).toBeDefined();
+    expect(leadTimeFixture).toBeDefined();
+    const workdayInput = { values: { ...baseValues, ...workdayFixture?.overrides } };
+    const leadTimeInput = { values: { ...baseValues, ...leadTimeFixture?.overrides } };
+    const context = makeRuleContext(workdayFixture!);
+    expect(context.profile).toMatchObject({ requiredInternshipWorkdays: 20, submissionLeadTimeDays: 20 });
+    expect(evaluateRule("EK1-26", workdayInput, context)).toEqual(evaluateRule("EK1-26", workdayInput, context));
+    expect(evaluateRule("EK1-21", leadTimeInput, makeRuleContext(leadTimeFixture!)))
+      .toEqual(evaluateRule("EK1-21", leadTimeInput, makeRuleContext(leadTimeFixture!)));
+    expect(K_RULE_IDS).toContain("EK1-26");
+    expect(K_RULE_IDS).toContain("EK1-21");
+    expect(K_RULE_IDS).not.toContain("EK1-23");
+    expect(K_RULE_IDS).not.toContain("EK1-24");
   });
 });
 

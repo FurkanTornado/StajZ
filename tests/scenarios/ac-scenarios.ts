@@ -57,7 +57,10 @@ export const ACCEPTANCE_SCENARIOS: readonly AcceptanceScenarioEntry[] = [
     id: "AC-03-S1", ac: "AC-03", layer: "integration", hasE2e: false, state: "active",
     title: "Deterministic rule repeatability across versioned profile and calendar",
     activationPhases: ["M01-W03-G09-P01"],
-    evidence: [{ file: "packages/testkit/src/rules.test.ts", testId: "AC-03-S1" }],
+    evidence: [
+      { file: "packages/testkit/src/rules.test.ts", testId: "AC-03-S1" },
+      { file: "packages/modules/documents/src/documents-module.test.ts", testId: "AC-03-S1" },
+    ],
   },
   {
     id: "AC-03-S2", ac: "AC-03", layer: "integration", hasE2e: false, state: "active",
