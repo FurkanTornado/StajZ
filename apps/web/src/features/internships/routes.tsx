@@ -2,6 +2,18 @@ import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } 
 import type { Application, DeadlineSummary, Page, StudentProfile } from "@stajz/contracts";
 import { buttonVariants, cn } from "@stajz/ui";
 import type { FeatureRoute, PageContext } from "../../routing.js";
+import { createHttpDocumentCheckClient } from "../document-check/client.js";
+import {
+  aggregateDocumentFindings,
+  formatDocumentTypeLabel,
+  formatFindingsCountLabel,
+  formatReviewBreakdownText,
+  loadFindingsByDocument,
+  sortDocumentsByAttention,
+  type DocumentFindingsState,
+} from "../document-check/findings-model.js";
+
+const documentCheckClient = createHttpDocumentCheckClient();
 
 type Summary = Pick<Application, "id" | "status" | "termId" | "departmentId" | "internshipType" | "updatedAt" | "version"> & {
   companyName: string | null; blockingIssuesCount: number; aiWarningsCount: number;
@@ -39,21 +51,6 @@ type UploadedVersion = {
 type ApplicationDocument = { documentId: string; applicationDocumentType: string; currentVersionId: string | null; versions: UploadedVersion[] };
 type DocumentTypePolicy = { applicationDocumentType: string; required: boolean; acceptedFormats: Array<"pdf" | "jpeg" | "png" | "docx" | "xlsx"> };
 type ApplicationDocuments = { items: ApplicationDocument[]; documentTypes: DocumentTypePolicy[] };
-type FindingSummaryItem = {
-  documentId: string;
-  findingId: string;
-  status: string;
-  blocksSubmission: boolean;
-  summary: string;
-};
-type ApplicationFindingsSummary = {
-  allDocumentsAnalyzed: boolean;
-  canSubmit: boolean;
-  blockingIssues: FindingSummaryItem[];
-  aiWarnings: FindingSummaryItem[];
-  uncertainItems: FindingSummaryItem[];
-  technicalErrors: FindingSummaryItem[];
-};
 
 class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
@@ -222,9 +219,51 @@ function sortApplicationsForHome(items: Summary[]): Summary[] {
   });
 }
 
+function useDocumentFindings(docs: readonly ApplicationDocument[]) {
+  const [states, setStates] = useState<ReadonlyMap<string, DocumentFindingsState>>(() => new Map());
+  const docsRef = useRef(docs);
+  docsRef.current = docs;
+  const cacheKey = docs
+    .map((doc) => {
+      const current = doc.versions.find(v => v.isCurrent) ?? doc.versions[0];
+      return `${doc.documentId}:${doc.currentVersionId ?? current?.versionId ?? ""}:${current?.analysisStatus ?? ""}`;
+    })
+    .join("|");
+
+  useEffect(() => {
+    const items = docsRef.current;
+    if (items.length === 0) {
+      setStates(new Map());
+      return;
+    }
+    let active = true;
+    const controller = new AbortController();
+    const loading = new Map<string, DocumentFindingsState>();
+    for (const doc of items) {
+      loading.set(doc.documentId, { status: "loading", findings: [], summary: null, leadFinding: null });
+    }
+    setStates(loading);
+
+    void loadFindingsByDocument(
+      items,
+      (versionId, signal) => documentCheckClient.getVersionFindings(versionId, undefined, signal),
+      controller.signal,
+    ).then((loaded) => {
+      if (active && !controller.signal.aborted) setStates(loaded);
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [cacheKey]);
+
+  return states;
+}
+
 function docIssueSummary(
   doc: ApplicationDocument,
-  findings: ApplicationFindingsSummary | null,
+  state: DocumentFindingsState | undefined,
 ): { subtitle: string; badgeText: string; toneClass: string } {
   const current = doc.versions.find(v => v.isCurrent) ?? doc.versions[0];
   if (!current) return { subtitle: "Henüz dosya yüklenmedi", badgeText: "Eksik", toneClass: "text-destructive" };
@@ -234,31 +273,31 @@ function docIssueSummary(
   if (current.analysisStatus === "failed") {
     return { subtitle: "Analiz teknik nedenle tamamlanamadı", badgeText: "Teknik hata", toneClass: "text-foreground" };
   }
-  if (!findings) {
-    return { subtitle: current.fileNameSafe, badgeText: analysisLabels[current.analysisStatus ?? ""] ?? "Hazır", toneClass: "text-muted-foreground" };
+  if (!state || state.status === "loading") {
+    return { subtitle: current.fileNameSafe, badgeText: "Yükleniyor…", toneClass: "text-muted-foreground" };
   }
-  const blocking = findings.blockingIssues.filter(f => f.documentId === doc.documentId);
-  const warnings = [...findings.aiWarnings, ...findings.uncertainItems].filter(f => f.documentId === doc.documentId);
-  const tech = findings.technicalErrors.filter(f => f.documentId === doc.documentId);
-
-  if (blocking.length > 0) {
+  if (state.status === "error" || state.summary === null) {
+    return { subtitle: "Kontrol sonuçları alınamadı", badgeText: "Bilgi alınamadı", toneClass: "text-muted-foreground" };
+  }
+  const { summary, leadFinding } = state;
+  if (summary.blockingCount > 0) {
     return {
-      subtitle: blocking[0]!.summary,
-      badgeText: `${blocking.length} eksik`,
+      subtitle: leadFinding?.summary ?? current.fileNameSafe,
+      badgeText: formatFindingsCountLabel(summary),
       toneClass: "text-destructive",
     };
   }
-  if (warnings.length > 0) {
+  if (summary.reviewCount > 0) {
     return {
-      subtitle: warnings[0]!.summary,
-      badgeText: `${warnings.length} uyarı`,
+      subtitle: leadFinding?.summary ?? current.fileNameSafe,
+      badgeText: formatFindingsCountLabel(summary),
       toneClass: "text-warning",
     };
   }
-  if (tech.length > 0) {
+  if (summary.technicalErrorCount > 0) {
     return {
-      subtitle: tech[0]!.summary,
-      badgeText: `${tech.length} teknik hata`,
+      subtitle: leadFinding?.summary ?? current.fileNameSafe,
+      badgeText: formatFindingsCountLabel(summary),
       toneClass: "text-foreground",
     };
   }
@@ -523,7 +562,8 @@ function Home({ navigate, user }: PageContext) {
 
   const detail = useLoad<Detail>(focus ? "/applications/" + focus.id : null);
   const focusDocs = useLoad<ApplicationDocuments>(focus ? "/applications/" + focus.id + "/documents" : null);
-  const focusFindings = useLoad<ApplicationFindingsSummary>(focus ? "/applications/" + focus.id + "/findings" : null);
+  const rawDocItems = focusDocs.data?.items ?? [];
+  const docFindings = useDocumentFindings(rawDocItems);
 
   if (profile.error || apps.error) {
     return <LoadError error={profile.error ?? apps.error} reload={() => { profile.reload(); apps.reload(); }} />;
@@ -531,9 +571,11 @@ function Home({ navigate, user }: PageContext) {
   if (!profile.data || !apps.data) return <Loading />;
 
   const deadline = focus && detail.data ? detail.data.deadlineSummary : profile.data.deadlineSummary;
-  const blockingCount = focusFindings.data?.blockingIssues.length ?? focus?.blockingIssuesCount ?? 0;
-  const firstBlockingDocId = focusFindings.data?.blockingIssues[0]?.documentId;
-  const aiWarningCount = (focusFindings.data?.aiWarnings.length ?? 0) + (focusFindings.data?.uncertainItems.length ?? 0);
+  const agg = aggregateDocumentFindings(rawDocItems, docFindings);
+  const blockingCount = agg.allLoaded && !agg.hasError ? agg.blockingCount : (focus?.blockingIssuesCount ?? agg.blockingCount);
+  const firstBlockingDocId = agg.firstBlockingDocumentId;
+  const reviewCount = agg.reviewCount;
+  const reviewBreakdown = formatReviewBreakdownText(agg.nonBlockingIssueCount, agg.uncertainCount);
   const documentsReady = detail.data?.documentsReady ?? false;
   const canSubmit = detail.data?.canSubmit ?? false;
 
@@ -573,9 +615,13 @@ function Home({ navigate, user }: PageContext) {
   const heroSubtitle = focus && (focus.companyName || isActionable)
     ? [
         focus.companyName ?? typeLabel(focus.internshipType),
-        isActionable && blockingCount === 0 && aiWarningCount > 0
-          ? `${aiWarningCount} AI uyarısı gönderimi durdurmaz`
-          : statusLabels[focus.status],
+        isActionable && blockingCount === 0 && agg.hasError
+          ? "Kontrol sonuçları alınamadı"
+          : isActionable && blockingCount === 0 && reviewCount > 0
+            ? `${reviewCount} bulgu inceleme bekliyor${reviewBreakdown ? ` (${reviewBreakdown})` : ""} · Gönderimi durdurmaz`
+            : isActionable && blockingCount === 0 && agg.technicalErrorCount > 0
+              ? `${agg.technicalErrorCount} teknik hata · Gönderimi durdurmaz`
+              : statusLabels[focus.status],
       ]
         .filter(Boolean)
         .join(" · ")
@@ -583,7 +629,7 @@ function Home({ navigate, user }: PageContext) {
 
   const daysLeft = deadline?.isPublished && deadline.dueDate ? daysUntilUtc(deadline.dueDate) : null;
   const steps = nextStepsFor(focus, blockingCount, documentsReady, canSubmit);
-  const docItems = focusDocs.data?.items ?? [];
+  const docItems = sortDocumentsByAttention(rawDocItems, docFindings);
 
   return (
     <div>
@@ -639,7 +685,7 @@ function Home({ navigate, user }: PageContext) {
                 {docItems.map(doc => {
                   const current = doc.versions.find(v => v.isCurrent) ?? doc.versions[0];
                   const format = formatBadgeLabel(current);
-                  const info = docIssueSummary(doc, focusFindings.data);
+                  const info = docIssueSummary(doc, docFindings.get(doc.documentId));
                   const href = `/basvurular/${encodeURIComponent(focus.id)}/belgeler/${encodeURIComponent(doc.documentId)}`;
                   return (
                     <li key={doc.documentId}>
@@ -653,7 +699,7 @@ function Home({ navigate, user }: PageContext) {
                         </span>
                         <span className="min-w-0 flex-1">
                           <span className="block truncate text-sm font-semibold text-foreground">
-                            {doc.applicationDocumentType}
+                            {formatDocumentTypeLabel(doc.applicationDocumentType)}
                             {current ? ` · ${current.fileNameSafe}` : ""}
                           </span>
                           <span className="block truncate text-[13px] text-muted-foreground">{info.subtitle}</span>
@@ -991,7 +1037,8 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
   const id = params.applicationId ?? "";
   const load = useLoad<Detail>("/applications/" + id);
   const documentLoad = useLoad<ApplicationDocuments>("/applications/" + id + "/documents");
-  const findingsLoad = useLoad<ApplicationFindingsSummary>("/applications/" + id + "/findings");
+  const rawDetailDocs = documentLoad.data?.items ?? [];
+  const docFindings = useDocumentFindings(rawDetailDocs);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [uploadError, setUploadError] = useState<unknown>(null);
@@ -1028,7 +1075,6 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
     const timer = window.setInterval(() => {
       documentLoad.reload();
       load.reload();
-      findingsLoad.reload();
     }, 1600);
     return () => window.clearInterval(timer);
   }, [hasActiveAnalysis]);
@@ -1041,7 +1087,6 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
       await request("/applications/" + id + "/" + kind, { method: "POST", headers: mutationHeaders(csrfToken, key(kind + body)), body });
       setConfirm(false);
       load.reload();
-      findingsLoad.reload();
     } catch (cause) { setError(cause); } finally { setBusy(false); }
   }
 
@@ -1079,7 +1124,7 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
       }
       setSelectedFile(null);
       if (fileInput.current) fileInput.current.value = "";
-      documentLoad.reload(); load.reload(); findingsLoad.reload();
+      documentLoad.reload(); load.reload();
     } catch (cause) { setUploadError(cause); } finally { setUploadBusy(false); }
   }
 
@@ -1089,10 +1134,13 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
   const app = load.data;
   const activePolicy = documentLoad.data?.documentTypes.find(type => type.applicationDocumentType === selectedType);
   const acceptAttr = activePolicy?.acceptedFormats.map(format => (format === "jpeg" ? ".jpg,.jpeg" : "." + format)).join(",");
-  const blockingCount = findingsLoad.data?.blockingIssues.length ?? app.blockingIssuesCount ?? 0;
-  const warningCount = (findingsLoad.data?.aiWarnings.length ?? app.aiWarningsCount ?? 0) + (findingsLoad.data?.uncertainItems.length ?? app.uncertainCount ?? 0);
-  const firstBlockingDocId = findingsLoad.data?.blockingIssues[0]?.documentId;
-  const firstDocId = documentLoad.data?.items[0]?.documentId;
+  const agg = aggregateDocumentFindings(rawDetailDocs, docFindings);
+  const orderedDetailDocs = sortDocumentsByAttention(rawDetailDocs, docFindings);
+  const blockingCount = agg.allLoaded && !agg.hasError ? agg.blockingCount : (app.blockingIssuesCount ?? agg.blockingCount);
+  const reviewCount = agg.reviewCount;
+  const reviewBreakdown = formatReviewBreakdownText(agg.nonBlockingIssueCount, agg.uncertainCount);
+  const firstBlockingDocId = agg.firstBlockingDocumentId;
+  const firstDocId = orderedDetailDocs[0]?.documentId;
   const heroActionTarget = firstBlockingDocId
     ? `/basvurular/${encodeURIComponent(id)}/belgeler/${encodeURIComponent(firstBlockingDocId)}`
     : firstDocId
@@ -1150,11 +1198,17 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
             <div>
               <dt className="text-[13px] text-white/75">Ön kontrol</dt>
               <dd className="font-semibold text-white">
-                {blockingCount > 0
-                  ? `${blockingCount} kesin eksik`
-                  : warningCount > 0
-                    ? `Eksik yok · ${warningCount} uyarı`
-                    : "Kesin eksik yok"}
+                {agg.hasError
+                  ? "Bilgi alınamadı"
+                  : !agg.allLoaded && rawDetailDocs.length > 0
+                    ? "Yükleniyor…"
+                    : blockingCount > 0
+                      ? `${blockingCount} kesin eksik${reviewCount > 0 ? ` · ${reviewCount} uyarı` : ""}`
+                      : reviewCount > 0
+                        ? `Eksik yok · ${reviewCount} uyarı`
+                        : agg.technicalErrorCount > 0
+                          ? `Eksik yok · ${agg.technicalErrorCount} teknik hata`
+                          : "Kesin eksik yok"}
               </dd>
             </div>
           </dl>
@@ -1195,10 +1249,10 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
               </p>
             ) : (
               <div className="space-y-3">
-                {documentLoad.data.items.map(document => {
+                {orderedDetailDocs.map(document => {
                   const current = document.versions.find(v => v.isCurrent) ?? document.versions[0];
                   const format = formatBadgeLabel(current);
-                  const info = docIssueSummary(document, findingsLoad.data);
+                  const info = docIssueSummary(document, docFindings.get(document.documentId));
                   const checkHref = `/basvurular/${encodeURIComponent(id)}/belgeler/${encodeURIComponent(document.documentId)}`;
                   return (
                     <article key={document.documentId} className="rounded-xl border border-border bg-background p-4">
@@ -1208,7 +1262,7 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
                             {format}
                           </span>
                           <div className="min-w-0">
-                            <h3 className="text-base font-semibold text-foreground">{document.applicationDocumentType}</h3>
+                            <h3 className="text-base font-semibold text-foreground">{formatDocumentTypeLabel(document.applicationDocumentType)}</h3>
                             <p className={cn("text-[13px] font-semibold", info.toneClass)}>{info.badgeText}</p>
                           </div>
                         </div>
@@ -1268,7 +1322,11 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
                   {blockingCount > 0
                     ? `${blockingCount} kesin eksik gönderimi durduruyor. İlgili belgeyi açıp yeni sürüm yükle.`
                     : app.canSubmit
-                      ? "Kesin eksik yok. Başvurunu komisyona gönderebilirsin. AI uyarıları gönderimi durdurmaz."
+                      ? agg.hasError
+                        ? "Başvuru gönderilebilir görünüyor, ancak belge bulguları şu an alınamadı."
+                        : reviewCount > 0
+                          ? `Kesin eksik yok; başvurunu komisyona gönderebilirsin. Ancak ${reviewCount} bulgu${reviewBreakdown ? ` (${reviewBreakdown})` : ""} inceleme bekliyor. Hatalı alanları göndermeden önce düzeltebilirsin.`
+                          : "Kesin eksik yok. Başvurunu komisyona gönderebilirsin."
                       : "Zorunlu belgeleri yükle, analiz tamamlanınca başvurunu komisyona gönder."}
                 </p>
                 <div className="flex flex-wrap gap-2.5">
@@ -1319,7 +1377,7 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
                 <select className={inputClass} value={selectedType} onChange={event => setSelectedType(event.target.value)}>
                   {documentLoad.data.documentTypes.map(type => (
                     <option key={type.applicationDocumentType} value={type.applicationDocumentType}>
-                      {type.applicationDocumentType}{type.required ? " · Zorunlu" : " · İsteğe bağlı"}
+                      {formatDocumentTypeLabel(type.applicationDocumentType)}{type.required ? " · Zorunlu" : " · İsteğe bağlı"}
                     </option>
                   ))}
                 </select>

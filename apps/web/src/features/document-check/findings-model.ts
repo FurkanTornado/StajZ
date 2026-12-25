@@ -31,16 +31,20 @@ export interface FindingsSummary {
 }
 
 const TONE_PRIORITY: Record<FindingTone, number> = {
-  blocking: 5,
+  blocking: 7,
   review: 4,
   technical: 3,
   pass: 2,
   neutral: 1,
 };
 
+const NON_BLOCKING_DETERMINISTIC_ISSUE_PRIORITY = 6;
+const NON_BLOCKING_ISSUE_PRIORITY = 5;
+
 /**
  * Yalnızca blocksSubmission === true olan deterministik bulgu gönderimi durdurur.
  * Teknik hata öğrencinin hatası gibi etiketlenmez ve gönderimi durdurmaz.
+ * Öğrencinin düzeltebileceği kesin kural hatası, belirsiz AI bulgusundan önce sıralanır.
  */
 export function getFindingPresentation(
   finding: Pick<DocumentFindingItem, "status" | "blocksSubmission" | "sourceType">,
@@ -70,7 +74,10 @@ export function getFindingPresentation(
     return {
       label: "Hatalı · Komisyon bakacak",
       tone: "review",
-      priority: TONE_PRIORITY.review,
+      priority:
+        finding.sourceType === "deterministic_rule"
+          ? NON_BLOCKING_DETERMINISTIC_ISSUE_PRIORITY
+          : NON_BLOCKING_ISSUE_PRIORITY,
       blocksSubmission: false,
       isTechnicalError: false,
     };
@@ -285,4 +292,191 @@ export function statusFilterLabel(status: FindingFilter): string {
     case "technical_error":
       return "Teknik hata";
   }
+}
+
+export function formatDocumentTypeLabel(code: string): string {
+  switch (code) {
+    case "EK-1":
+      return "EK-1";
+    case "DESTEKLEYICI":
+      return "Destekleyici belge";
+    default:
+      return code;
+  }
+}
+
+export function getAttentionCount(summary: FindingsSummary): number {
+  return summary.blockingCount + summary.reviewCount + summary.technicalErrorCount;
+}
+
+export function formatFindingsCountLabel(summary: FindingsSummary): string {
+  const parts: string[] = [];
+  if (summary.blockingCount > 0) parts.push(`${summary.blockingCount} eksik`);
+  if (summary.reviewCount > 0) parts.push(`${summary.reviewCount} uyarı`);
+  if (summary.technicalErrorCount > 0) parts.push(`${summary.technicalErrorCount} teknik hata`);
+  return parts.length > 0 ? parts.join(", ") : "Eksik yok";
+}
+
+export function pickLeadAttentionFinding(
+  findings: readonly DocumentFindingItem[],
+): DocumentFindingItem | null {
+  return sortFindingsForDisplay(findings).find(isAttentionFinding) ?? null;
+}
+
+export interface DocumentFindingsState {
+  readonly status: "loading" | "loaded" | "error";
+  readonly findings: readonly DocumentFindingItem[];
+  readonly summary: FindingsSummary | null;
+  readonly leadFinding: DocumentFindingItem | null;
+}
+
+export function countReviewBreakdown(
+  findings: readonly Pick<DocumentFindingItem, "status" | "blocksSubmission">[],
+): { readonly nonBlockingIssueCount: number; readonly uncertainCount: number } {
+  let nonBlockingIssueCount = 0;
+  let uncertainCount = 0;
+  for (const item of findings) {
+    if (item.status === "issue" && item.blocksSubmission !== true) {
+      nonBlockingIssueCount += 1;
+    } else if (item.status === "uncertain") {
+      uncertainCount += 1;
+    }
+  }
+  return { nonBlockingIssueCount, uncertainCount };
+}
+
+export function sortDocumentsByAttention<T extends { readonly documentId: string }>(
+  docs: readonly T[],
+  states: ReadonlyMap<string, DocumentFindingsState>,
+): T[] {
+  const rank = (docId: string): number => {
+    const state = states.get(docId);
+    if (!state || state.status === "loading") return 4;
+    if (state.status === "error" || state.summary === null) return 3;
+    if (state.summary.blockingCount > 0) return 0;
+    if (state.summary.reviewCount > 0) return 1;
+    if (state.summary.technicalErrorCount > 0) return 2;
+    return 5;
+  };
+  return docs
+    .map((doc, index) => ({ doc, index, rank: rank(doc.documentId) }))
+    .sort((a, b) => (a.rank !== b.rank ? a.rank - b.rank : a.index - b.index))
+    .map((entry) => entry.doc);
+}
+
+export interface ApplicationDocumentFindingsAggregate {
+  readonly blockingCount: number;
+  readonly reviewCount: number;
+  readonly technicalErrorCount: number;
+  readonly nonBlockingIssueCount: number;
+  readonly uncertainCount: number;
+  readonly attentionCount: number;
+  readonly firstBlockingDocumentId: string | undefined;
+  readonly hasError: boolean;
+  readonly allLoaded: boolean;
+}
+
+export function aggregateDocumentFindings(
+  docs: readonly { readonly documentId: string }[],
+  states: ReadonlyMap<string, DocumentFindingsState>,
+): ApplicationDocumentFindingsAggregate {
+  let blockingCount = 0;
+  let reviewCount = 0;
+  let technicalErrorCount = 0;
+  let nonBlockingIssueCount = 0;
+  let uncertainCount = 0;
+  let firstBlockingDocumentId: string | undefined;
+  let hasError = false;
+  let allLoaded = true;
+
+  for (const doc of docs) {
+    const state = states.get(doc.documentId);
+    if (!state || state.status === "loading") {
+      allLoaded = false;
+      continue;
+    }
+    if (state.status === "error" || state.summary === null) {
+      hasError = true;
+      continue;
+    }
+    blockingCount += state.summary.blockingCount;
+    reviewCount += state.summary.reviewCount;
+    technicalErrorCount += state.summary.technicalErrorCount;
+    const breakdown = countReviewBreakdown(state.findings);
+    nonBlockingIssueCount += breakdown.nonBlockingIssueCount;
+    uncertainCount += breakdown.uncertainCount;
+    if (firstBlockingDocumentId === undefined && state.summary.blockingCount > 0) {
+      firstBlockingDocumentId = doc.documentId;
+    }
+  }
+
+  return {
+    blockingCount,
+    reviewCount,
+    technicalErrorCount,
+    nonBlockingIssueCount,
+    uncertainCount,
+    attentionCount: blockingCount + reviewCount + technicalErrorCount,
+    firstBlockingDocumentId,
+    hasError,
+    allLoaded,
+  };
+}
+
+export function formatReviewBreakdownText(
+  nonBlockingIssueCount: number,
+  uncertainCount: number,
+): string {
+  const parts: string[] = [];
+  if (nonBlockingIssueCount > 0) parts.push(`${nonBlockingIssueCount} hatalı alan`);
+  if (uncertainCount > 0) parts.push(`${uncertainCount} belirsiz`);
+  return parts.join(", ");
+}
+
+export async function loadFindingsByDocument(
+  docs: readonly {
+    readonly documentId: string;
+    readonly currentVersionId: string | null;
+    readonly versions?: ReadonlyArray<{ readonly versionId: string; readonly isCurrent: boolean }>;
+  }[],
+  fetchVersionFindings: (versionId: string, signal?: AbortSignal) => Promise<{ readonly items: readonly DocumentFindingItem[] }>,
+  signal?: AbortSignal,
+): Promise<Map<string, DocumentFindingsState>> {
+  const result = new Map<string, DocumentFindingsState>();
+  await Promise.all(
+    docs.map(async (doc) => {
+      const versionId =
+        doc.currentVersionId ??
+        doc.versions?.find((v) => v.isCurrent)?.versionId ??
+        doc.versions?.[0]?.versionId ??
+        null;
+      if (versionId === null) {
+        result.set(doc.documentId, {
+          status: "loaded",
+          findings: [],
+          summary: summarizeFindings([]),
+          leadFinding: null,
+        });
+        return;
+      }
+      try {
+        const response = await fetchVersionFindings(versionId, signal);
+        const items = response.items;
+        result.set(doc.documentId, {
+          status: "loaded",
+          findings: items,
+          summary: summarizeFindings(items),
+          leadFinding: pickLeadAttentionFinding(items),
+        });
+      } catch {
+        result.set(doc.documentId, {
+          status: "error",
+          findings: [],
+          summary: null,
+          leadFinding: null,
+        });
+      }
+    }),
+  );
+  return result;
 }

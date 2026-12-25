@@ -131,7 +131,7 @@ export function DocumentCheckPage({ csrfToken, params, navigate }: PageContext) 
   return (
     <div>
       {import.meta.env.DEV && client?.isMockClient === true && devScenarios.length > 0 && (
-        <div className="mx-auto max-w-[88rem] px-4 pt-3 sm:px-8">
+        <div className="mx-auto max-w-6xl px-4 pt-3 sm:px-8">
           <section
             aria-label="Geliştirme senaryo seçici"
             className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-secondary p-3"
@@ -161,7 +161,7 @@ export function DocumentCheckPage({ csrfToken, params, navigate }: PageContext) 
       )}
 
       {client === null ? (
-        <div className="mx-auto max-w-[88rem] px-4 py-8 sm:px-8">
+        <div className="mx-auto max-w-6xl px-4 py-8 sm:px-8">
           <p role="status" className="rounded-xl border border-border bg-secondary p-6 text-sm text-muted-foreground">
             Belge ekranı hazırlanıyor…
           </p>

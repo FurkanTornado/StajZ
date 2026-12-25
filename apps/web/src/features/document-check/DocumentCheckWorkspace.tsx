@@ -5,11 +5,17 @@ import { classifyDocumentCheckError, IdempotencyKeyManager } from "./client.js";
 import { DocumentViewer } from "./DocumentViewer.js";
 import {
   filterFindings,
+  formatDocumentTypeLabel,
+  formatFindingsCountLabel,
+  getAttentionCount,
   getLocationKey,
   groupFindingsByLocation,
   isAttentionFinding,
+  loadFindingsByDocument,
+  sortDocumentsByAttention,
   sortFindingsForDisplay,
   summarizeFindings,
+  type DocumentFindingsState,
   type FindingFilter,
   type FindingLocationGroup,
 } from "./findings-model.js";
@@ -55,32 +61,26 @@ export interface DocumentCheckWorkspaceProps {
   readonly onSelectDocument?: (documentId: string) => void;
 }
 
-interface DocumentTabCounts {
-  readonly blocking: number;
-  readonly review: number;
-  readonly technical: number;
-}
-
 function tabSubtitle(
   doc: ApplicationDocumentItem,
-  counts: DocumentTabCounts | undefined,
-  findingsLoaded: boolean,
+  state: DocumentFindingsState | undefined,
+  includeType: boolean,
 ): string {
+  const typePrefix = includeType ? `${formatDocumentTypeLabel(doc.applicationDocumentType)} · ` : "";
   const current = doc.versions.find((v) => v.isCurrent) ?? doc.versions[0];
   if (current?.analysisStatus === "queued" || current?.analysisStatus === "running") {
-    return "İnceleniyor…";
+    return `${typePrefix}İnceleniyor…`;
   }
   if (current?.analysisStatus === "failed") {
-    return "Teknik hata";
+    return `${typePrefix}Teknik hata`;
   }
-  if (!findingsLoaded) {
-    return doc.applicationDocumentType;
+  if (!state || state.status === "loading") {
+    return includeType ? formatDocumentTypeLabel(doc.applicationDocumentType) : "Yükleniyor…";
   }
-  const parts: string[] = [];
-  if ((counts?.blocking ?? 0) > 0) parts.push(`${counts!.blocking} eksik`);
-  if ((counts?.review ?? 0) > 0) parts.push(`${counts!.review} uyarı`);
-  if ((counts?.technical ?? 0) > 0) parts.push(`${counts!.technical} teknik hata`);
-  return parts.length > 0 ? parts.join(", ") : "Eksik yok";
+  if (state.status === "error" || state.summary === null) {
+    return `${typePrefix}Bilgi alınamadı`;
+  }
+  return `${typePrefix}${formatFindingsCountLabel(state.summary)}`;
 }
 
 function usePrefersReducedMotion(): boolean {
@@ -171,10 +171,9 @@ export function DocumentCheckWorkspace({
   const reducedMotion = usePrefersReducedMotion();
 
   const [appDocuments, setAppDocuments] = useState<readonly ApplicationDocumentItem[]>([]);
-  const [appFindingCounts, setAppFindingCounts] = useState<ReadonlyMap<string, DocumentTabCounts>>(
+  const [appFindingStates, setAppFindingStates] = useState<ReadonlyMap<string, DocumentFindingsState>>(
     () => new Map(),
   );
-  const [appFindingsLoaded, setAppFindingsLoaded] = useState(false);
   const [findingFilter, setFindingFilter] = useState<FindingFilter>("attention");
 
   const [versionsData, setVersionsData] = useState<DocumentVersionsResponse | null>(null);
@@ -236,13 +235,11 @@ export function DocumentCheckWorkspace({
       readonly versions: DocumentVersionsResponse;
       readonly metadataByVersionId: ReadonlyMap<string, DocumentVersionMetadata>;
       readonly applicationDocuments: readonly ApplicationDocumentItem[];
-      readonly findingCountsByDocumentId: ReadonlyMap<string, DocumentTabCounts>;
-      readonly applicationFindingsLoaded: boolean;
+      readonly findingStatesByDocumentId: ReadonlyMap<string, DocumentFindingsState>;
     }> => {
       let metadataByVersionId: ReadonlyMap<string, DocumentVersionMetadata> = new Map();
       let applicationDocuments: readonly ApplicationDocumentItem[] = [];
-      const findingCountsByDocumentId = new Map<string, DocumentTabCounts>();
-      let applicationFindingsLoaded = false;
+      let findingStatesByDocumentId: ReadonlyMap<string, DocumentFindingsState> = new Map();
 
       if (applicationId !== undefined && applicationId.length > 0) {
         const appDocs = await client.getApplicationDocuments(applicationId, signal);
@@ -257,41 +254,15 @@ export function DocumentCheckWorkspace({
         }
         metadataByVersionId = buildVersionMetadataMap(matchedDoc);
 
-        if (!client.isMockClient) {
-          try {
-            const response = await fetch(
-              `/api/v1/applications/${encodeURIComponent(applicationId)}/findings`,
-              { credentials: "include", cache: "no-store", signal },
-            );
-            if (response.ok) {
-              applicationFindingsLoaded = true;
-              const payload = (await response.json()) as {
-                blockingIssues?: ReadonlyArray<{ documentId: string }>;
-                aiWarnings?: ReadonlyArray<{ documentId: string }>;
-                uncertainItems?: ReadonlyArray<{ documentId: string }>;
-                technicalErrors?: ReadonlyArray<{ documentId: string }>;
-              };
-              const bump = (docId: string, key: keyof DocumentTabCounts) => {
-                const prev = findingCountsByDocumentId.get(docId) ?? {
-                  blocking: 0,
-                  review: 0,
-                  technical: 0,
-                };
-                findingCountsByDocumentId.set(docId, { ...prev, [key]: prev[key] + 1 });
-              };
-              for (const item of payload.blockingIssues ?? []) bump(item.documentId, "blocking");
-              for (const item of payload.aiWarnings ?? []) bump(item.documentId, "review");
-              for (const item of payload.uncertainItems ?? []) bump(item.documentId, "review");
-              for (const item of payload.technicalErrors ?? []) bump(item.documentId, "technical");
-            }
-          } catch {
-            // Sekme özet sayıları isteğe bağlıdır; belge görünümünü durdurmaz.
-          }
-        }
+        findingStatesByDocumentId = await loadFindingsByDocument(
+          applicationDocuments,
+          (versionId, reqSignal) => client.getVersionFindings(versionId, undefined, reqSignal),
+          signal,
+        );
       }
 
       const versions = await client.getDocumentVersions(documentId, signal);
-      return { versions, metadataByVersionId, applicationDocuments, findingCountsByDocumentId, applicationFindingsLoaded };
+      return { versions, metadataByVersionId, applicationDocuments, findingStatesByDocumentId };
     },
     [applicationId, client, documentId],
   );
@@ -318,15 +289,14 @@ export function DocumentCheckWorkspace({
     setRetryError(null);
 
     void fetchVersionsAndMetadata(controller.signal)
-      .then(({ versions, metadataByVersionId, applicationDocuments, findingCountsByDocumentId, applicationFindingsLoaded }) => {
+      .then(({ versions, metadataByVersionId, applicationDocuments, findingStatesByDocumentId }) => {
         if (!active || controller.signal.aborted) return;
         versionsDataRef.current = versions;
         versionMetaByIdRef.current = metadataByVersionId;
         setVersionsData(versions);
         setVersionMetaById(metadataByVersionId);
         setAppDocuments(applicationDocuments);
-        setAppFindingCounts(findingCountsByDocumentId);
-        setAppFindingsLoaded(applicationFindingsLoaded);
+        setAppFindingStates(findingStatesByDocumentId);
         const initialId = pickInitialVersionId(versions);
         setSelectedVersionId(initialId);
         setVersionsLoading(false);
@@ -583,6 +553,11 @@ export function DocumentCheckWorkspace({
     () => groupFindingsByLocation(visibleFindingsForViewer),
     [visibleFindingsForViewer],
   );
+  const orderedAppDocuments = useMemo(
+    () => sortDocumentsByAttention(appDocuments, appFindingStates),
+    [appDocuments, appFindingStates],
+  );
+
   const summary = useMemo(
     () =>
       summarizeFindings(
@@ -740,7 +715,7 @@ export function DocumentCheckWorkspace({
 
   function renderErrorCard(err: ErrorState, onRetry: () => void) {
     return (
-      <div className={readOnly ? "" : "mx-auto max-w-[88rem] px-4 py-8 sm:px-8"}>
+      <div className={readOnly ? "" : "mx-auto max-w-6xl px-4 py-8 sm:px-8"}>
         <section
           role="alert"
           data-error-kind={err.kind}
@@ -781,7 +756,7 @@ export function DocumentCheckWorkspace({
 
   if (versionsLoading) {
     return (
-      <div className={readOnly ? "" : "mx-auto max-w-[88rem] px-4 py-8 sm:px-8"}>
+      <div className={readOnly ? "" : "mx-auto max-w-6xl px-4 py-8 sm:px-8"}>
         <div role="status" className="rounded-2xl border border-border bg-secondary p-6 text-sm font-semibold text-foreground">
           Belge kontrol bilgileri yükleniyor…
         </div>
@@ -795,7 +770,7 @@ export function DocumentCheckWorkspace({
 
   if (versionsData === null || sortedVersions.length === 0 || selectedVersion === null) {
     return (
-      <div className={readOnly ? "" : "mx-auto max-w-[88rem] px-4 py-8 sm:px-8"}>
+      <div className={readOnly ? "" : "mx-auto max-w-6xl px-4 py-8 sm:px-8"}>
         <section role="status" className="space-y-3 rounded-2xl border border-border bg-secondary p-6">
           <h1 className="text-2xl font-semibold">Bu belge için henüz sürüm yok</h1>
           <p className="text-sm text-muted-foreground">Belge yüklendikten sonra kontrol sonuçları burada görünür.</p>
@@ -813,7 +788,7 @@ export function DocumentCheckWorkspace({
     );
   }
 
-  const attentionCount = summary.blockingCount + summary.reviewCount + summary.technicalErrorCount;
+  const attentionCount = getAttentionCount(summary);
   const heroHeading = isAnalysisRunning
     ? effectiveAnalysisStatus === "queued"
       ? "Belge analiz sırasında"
@@ -844,10 +819,10 @@ export function DocumentCheckWorkspace({
         <header className="space-y-3 rounded-xl border border-border bg-secondary px-4 py-3 text-foreground">
           {showDocumentTabs && (
             <div role="tablist" aria-label="Başvuru belgeleri" className="flex flex-wrap gap-2">
-              {appDocuments.map((doc) => {
+              {orderedAppDocuments.map((doc) => {
                 const isActiveDoc = doc.documentId === documentId;
                 const current = doc.versions.find((v) => v.isCurrent) ?? doc.versions[0];
-                const counts = appFindingCounts.get(doc.documentId);
+                const state = appFindingStates.get(doc.documentId);
                 return (
                   <button
                     key={doc.documentId}
@@ -862,9 +837,9 @@ export function DocumentCheckWorkspace({
                         : "border-border bg-background text-foreground hover:bg-muted",
                     )}
                   >
-                    <span className="max-w-[16rem] truncate">{current?.fileNameSafe ?? doc.applicationDocumentType}</span>
+                    <span className="max-w-[16rem] truncate">{current?.fileNameSafe ?? formatDocumentTypeLabel(doc.applicationDocumentType)}</span>
                     <span className={cn("text-[13px] font-normal", isActiveDoc ? "text-white/80" : "text-muted-foreground")}>
-                      {doc.applicationDocumentType} · {tabSubtitle(doc, counts, appFindingsLoaded)}
+                      {tabSubtitle(doc, state, true)}
                     </span>
                   </button>
                 );
@@ -944,7 +919,7 @@ export function DocumentCheckWorkspace({
         </header>
       ) : (
         <header className="bg-primary text-primary-foreground">
-          <div className={cn("mx-auto max-w-[88rem] px-4 pt-5 sm:px-8 sm:pt-6", showDocumentTabs ? "pb-0" : "pb-6")}>
+          <div className={cn("mx-auto max-w-6xl px-4 pt-5 sm:px-8 sm:pt-6", showDocumentTabs ? "pb-0" : "pb-6")}>
             <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-white/80">
               <div className="flex flex-wrap items-center gap-2">
                 {backHref !== undefined && (
@@ -959,7 +934,7 @@ export function DocumentCheckWorkspace({
                     <span aria-hidden="true">/</span>
                   </>
                 )}
-                <span className="font-semibold text-white">{versionsData.applicationDocumentType}</span>
+                <span className="font-semibold text-white">{formatDocumentTypeLabel(versionsData.applicationDocumentType)}</span>
                 {selectedVersionMeta?.fileNameSafe !== undefined && (
                   <span className="text-white/80">· {selectedVersionMeta.fileNameSafe}</span>
                 )}
@@ -1071,10 +1046,10 @@ export function DocumentCheckWorkspace({
                 aria-label="Başvuru belgeleri"
                 className="mt-1 flex flex-col gap-1.5 pb-3 sm:flex-row sm:items-end sm:gap-2 sm:pb-0"
               >
-                {appDocuments.map((doc) => {
+                {orderedAppDocuments.map((doc) => {
                   const isActiveDoc = doc.documentId === documentId;
                   const current = doc.versions.find((v) => v.isCurrent) ?? doc.versions[0];
-                  const counts = appFindingCounts.get(doc.documentId);
+                  const state = appFindingStates.get(doc.documentId);
                   return (
                     <button
                       key={doc.documentId}
@@ -1090,7 +1065,7 @@ export function DocumentCheckWorkspace({
                       )}
                     >
                       <span className="w-full truncate text-sm font-semibold">
-                        {current?.fileNameSafe ?? doc.applicationDocumentType}
+                        {current?.fileNameSafe ?? formatDocumentTypeLabel(doc.applicationDocumentType)}
                       </span>
                       <span
                         className={cn(
@@ -1098,7 +1073,7 @@ export function DocumentCheckWorkspace({
                           isActiveDoc ? "text-muted-foreground" : "text-white/80",
                         )}
                       >
-                        {tabSubtitle(doc, counts, appFindingsLoaded)}
+                        {tabSubtitle(doc, state, false)}
                       </span>
                     </button>
                   );
@@ -1109,7 +1084,7 @@ export function DocumentCheckWorkspace({
         </header>
       )}
 
-      <div className={readOnly ? "space-y-3" : "mx-auto max-w-[88rem] space-y-4 px-0 sm:px-0"}>
+      <div className={readOnly ? "space-y-3" : "mx-auto max-w-6xl space-y-4 px-0 sm:px-0"}>
         {retryError !== null && (
           <div className={readOnly ? "" : "px-4 pt-4 sm:px-8"}>
             <section
