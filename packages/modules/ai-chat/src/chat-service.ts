@@ -170,7 +170,7 @@ function isAbortLikeError(error: unknown): boolean {
 }
 
 async function runWithTimeoutAndAbort<T>(
-  operation: () => Promise<T>,
+  operation: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<T> {
@@ -180,8 +180,9 @@ async function runWithTimeoutAndAbort<T>(
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
+  const controller = new AbortController();
 
-  const operationPromise = operation();
+  const operationPromise = operation(controller.signal);
   // Prevent unhandled rejection if abort or timeout settles the race first.
   operationPromise.catch(() => {});
 
@@ -189,6 +190,7 @@ async function runWithTimeoutAndAbort<T>(
     const guards: Promise<never>[] = [
       new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => {
+          controller.abort();
           reject(
             new AiPortError({
               code: "timeout",
@@ -203,7 +205,7 @@ async function runWithTimeoutAndAbort<T>(
     if (signal !== undefined) {
       guards.push(
         new Promise<never>((_resolve, reject) => {
-          onAbort = () => reject(new RequestAbortedError());
+          onAbort = () => { controller.abort(); reject(new RequestAbortedError()); };
           signal.addEventListener("abort", onAbort, { once: true });
         }),
       );
@@ -441,11 +443,11 @@ export class ChatService {
     try {
       const chatPort = this.chatPort;
       const result = await runWithTimeoutAndAbort(
-        () =>
+        (signal) =>
           chatPort.complete(
             chatRequest,
             this.taskProfile,
-            input.signal === undefined ? undefined : { signal: input.signal },
+            { signal },
           ),
         this.taskProfile.timeoutMs,
         input.signal,
@@ -554,11 +556,11 @@ export class ChatService {
         );
 
         const result = await runWithTimeoutAndAbort(
-          () =>
+          (signal) =>
             chatPort.complete(
               request,
               this.taskProfile,
-              input.signal === undefined ? undefined : { signal: input.signal },
+              { signal },
             ),
           this.taskProfile.timeoutMs,
           input.signal,

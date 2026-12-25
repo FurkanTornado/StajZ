@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
-
-const mockExecution = { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-document-analysis", modelVersion: "mock-g09-v1", taskProfileId: "mock-document-analysis", taskProfileVersion: "1" };
+import { documentAnalysisExecution, readAppAiConfig } from "@stajz/adapter-ai";
 
 async function advance(client: PoolClient, id: string, version: number, from: string, to: string, transition: string) {
   const key = transition + ":" + id + ":" + version;
@@ -17,6 +16,7 @@ async function advance(client: PoolClient, id: string, version: number, from: st
 
 /** DB is the durable work list, including submissions made before the worker existed. */
 export async function reconcileApplications(pool: Pool): Promise<string[]> {
+  const queuedExecution = documentAnalysisExecution(readAppAiConfig(), "1");
   const ids = await pool.query("SELECT id FROM internship_applications WHERE status IN ('GONDERILDI','ON_INCELEMEDE') ORDER BY updated_at,id");
   for (const { id } of ids.rows) {
     const client = await pool.connect();
@@ -41,7 +41,7 @@ export async function reconcileApplications(pool: Pool): Promise<string[]> {
             await client.query(`INSERT INTO analysis_runs(id,document_version_id,rule_set_version_id,policy_version_id,
               analysis_profile_version,run_number,trigger_kind,status,is_active,is_latest_for_version,ai_execution)
               VALUES($1,$2,$3,$4,1,1,'auto_submit','queued',true,false,$5)`,
-              [randomUUID(),v.id,app.rule_set_version_id,app.policy_version_id,JSON.stringify(mockExecution)]);
+              [randomUUID(),v.id,app.rule_set_version_id,app.policy_version_id,JSON.stringify(queuedExecution)]);
           }
         }
         if (app.status === "GONDERILDI") {
