@@ -162,6 +162,12 @@ postgresSuite("real API and worker connection-loss regression", () => {
     });
 
     try {
+      // A run that died mid-job leaves work in this database's queue. The worker takes one job per
+      // poll, so that backlog would be processed ahead of this test's uploads.
+      const queue = await control.pool.query<{ present: boolean }>("SELECT to_regclass('pgboss.job') IS NOT NULL AS present");
+      if (queue.rows[0]?.present) {
+        await control.pool.query("DELETE FROM pgboss.job WHERE name='document-analysis' AND state IN ('created','retry','active')");
+      }
       processes.push(start("worker", join(repoRoot, "apps/worker"), env));
       processes.push(start("API", join(repoRoot, "apps/api"), env));
       await waitUntil("API readiness", processes, 30_000, async () => {
