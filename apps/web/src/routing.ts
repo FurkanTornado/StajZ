@@ -16,6 +16,8 @@ export type FeatureRoute = {
   access: "public" | readonly Role[];
   /** Verilirse sayfa üst menüde görünür. */
   navLabel?: string;
+  /** Verilirse sayfa üstteki koyu alanla tam genişlikte bütünleşir. */
+  fullBleed?: boolean;
   render(context: PageContext): ReactNode;
 };
 

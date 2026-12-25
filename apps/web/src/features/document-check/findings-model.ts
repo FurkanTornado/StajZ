@@ -247,8 +247,31 @@ export function summarizeFindings(
   };
 }
 
-export function statusFilterLabel(status: ResultStatus | "all"): string {
+export type FindingFilter = "attention" | ResultStatus | "all";
+
+export function isAttentionFinding(
+  finding: Pick<DocumentFindingItem, "status">,
+): boolean {
+  return (
+    finding.status === "issue" ||
+    finding.status === "uncertain" ||
+    finding.status === "technical_error"
+  );
+}
+
+export function filterFindings(
+  findings: readonly DocumentFindingItem[],
+  filter: FindingFilter,
+): DocumentFindingItem[] {
+  if (filter === "all") return [...findings];
+  if (filter === "attention") return findings.filter(isAttentionFinding);
+  return findings.filter((item) => item.status === filter);
+}
+
+export function statusFilterLabel(status: FindingFilter): string {
   switch (status) {
+    case "attention":
+      return "Öne çıkanlar";
     case "all":
       return "Tümü";
     case "issue":

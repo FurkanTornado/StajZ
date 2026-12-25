@@ -2,22 +2,66 @@ import { useEffect, useState } from "react";
 import type { FeatureRoute, PageContext } from "../../routing.js";
 import { api, refreshNotifications, type NotificationPage, type NotificationItem } from "./api.js";
 
-export function NotificationLink({ pathname,navigate }: { pathname:string; navigate:(path:string) => void }) {
-  const [count,setCount] = useState(0);
+export function NotificationLink({
+  pathname,
+  navigate,
+  compact = false,
+}: {
+  pathname: string;
+  navigate: (path: string) => void;
+  compact?: boolean;
+}) {
+  const [count, setCount] = useState(0);
   useEffect(() => {
     let active = true;
-    const load = () => { void api<NotificationPage>("/notifications?unreadOnly=true&limit=1").then(p => { if (active) setCount(p.unreadCount); }).catch(() => undefined); };
+    const load = () => {
+      void api<NotificationPage>("/notifications?unreadOnly=true&limit=1")
+        .then((p) => {
+          if (active) setCount(p.unreadCount);
+        })
+        .catch(() => undefined);
+    };
     load();
-    const timer = window.setInterval(load,15000);
-    window.addEventListener("notifications-changed",load);
-    return () => { active = false; clearInterval(timer); window.removeEventListener("notifications-changed",load); };
-  },[pathname]);
-  return <a href="/bildirimler" onClick={event => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    navigate("/bildirimler");
-  }} className="inline-flex min-h-11 items-center rounded-md px-3 text-sm font-semibold text-white"
-    aria-label={`Bildirimler, ${count} okunmamış`}>Bildirimler <span className="ml-2 rounded-full bg-accent px-2 py-1 text-xs text-accent-foreground">{count}</span></a>;
+    const timer = window.setInterval(load, 15000);
+    window.addEventListener("notifications-changed", load);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      window.removeEventListener("notifications-changed", load);
+    };
+  }, [pathname]);
+  const isCurrent = pathname === "/bildirimler";
+  return (
+    <a
+      href="/bildirimler"
+      aria-current={isCurrent ? "page" : undefined}
+      onClick={(event) => {
+        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        navigate("/bildirimler");
+      }}
+      className={
+        compact
+          ? "inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-[13px] font-semibold text-white hover:bg-white/10 focus-visible:outline-accent"
+          : "inline-flex min-h-11 shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-2.5 text-sm font-semibold text-white/85 hover:text-white aria-[current=page]:text-white aria-[current=page]:underline aria-[current=page]:underline-offset-8 focus-visible:outline-accent"
+      }
+      aria-label={`Bildirimler, ${count} okunmamış`}
+    >
+      {compact ? (
+        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+          <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+        </svg>
+      ) : (
+        <span>Bildirimler</span>
+      )}
+      {(!compact || count > 0) && (
+        <span className="inline-flex min-w-[1.375rem] items-center justify-center rounded-full bg-accent px-1.5 py-0.5 text-[13px] leading-none font-bold text-accent-foreground tabular-nums">
+          {count}
+        </span>
+      )}
+    </a>
+  );
 }
 
 function Notifications({ user,csrfToken,navigate }: PageContext) {

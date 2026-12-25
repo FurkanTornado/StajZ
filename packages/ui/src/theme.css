@@ -16,10 +16,13 @@
   --input: #cbd8d6;
   --ring: #1d7a68;
   --destructive: #a8320f;
+  --destructive-border: #d4481c;
   --destructive-background: #fde6dc;
   --warning: #765000;
+  --warning-border: #9a6a00;
   --warning-background: #fff1cc;
   --success: #135a4c;
+  --success-border: #1d7a68;
   --success-background: #e0f4ee;
   --radius: 0.75rem;
 }
@@ -41,6 +44,14 @@
   --color-input: var(--input);
   --color-ring: var(--ring);
   --color-destructive: var(--destructive);
+  --color-destructive-border: var(--destructive-border);
+  --color-destructive-background: var(--destructive-background);
+  --color-warning: var(--warning);
+  --color-warning-border: var(--warning-border);
+  --color-warning-background: var(--warning-background);
+  --color-success: var(--success);
+  --color-success-border: var(--success-border);
+  --color-success-background: var(--success-background);
   --radius-lg: var(--radius);
   --radius-md: calc(var(--radius) - 2px);
   --radius-sm: calc(var(--radius) - 4px);

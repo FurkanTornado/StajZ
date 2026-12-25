@@ -17,11 +17,13 @@ import {
 } from "./client.js";
 import { DocxPreviewView } from "./DocxPreviewView.js";
 import {
+  filterFindings,
   formatLocationLabel,
   getCoLocatedFindings,
   getFindingPresentation,
   getLocationKey,
   groupFindingsByLocation,
+  isAttentionFinding,
   statusFilterLabel,
   summarizeFindings,
 } from "./findings-model.js";
@@ -269,10 +271,25 @@ describe("document-check findings model (all 5 locations and all 5 statuses)", (
       blocksSubmission: false,
     });
 
+    expect(statusFilterLabel("attention")).toBe("Öne çıkanlar");
     expect(statusFilterLabel("pass")).toBe("Geçerli");
     expect(statusFilterLabel("issue")).toBe("Hatalı");
     expect(statusFilterLabel("uncertain")).toBe("Belirsiz");
     expect(statusFilterLabel("technical_error")).toBe("Teknik hata");
+
+    expect(isAttentionFinding(allFiveFindings[0]!)).toBe(true);
+    expect(isAttentionFinding(allFiveFindings[1]!)).toBe(true);
+    expect(isAttentionFinding(allFiveFindings[2]!)).toBe(false);
+    expect(isAttentionFinding(allFiveFindings[3]!)).toBe(false);
+    expect(isAttentionFinding(allFiveFindings[4]!)).toBe(true);
+    expect(filterFindings(allFiveFindings, "attention").map((f) => f.findingId)).toEqual([
+      "f1-issue-page",
+      "f2-uncertain-same-page",
+      "f5-tech-xlsx",
+    ]);
+    expect(filterFindings(allFiveFindings, "pass").map((f) => f.findingId)).toEqual([
+      "f3-pass-docx-p",
+    ]);
 
     const summary = summarizeFindings(allFiveFindings);
     expect(summary).toEqual({

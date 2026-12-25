@@ -179,7 +179,11 @@ export function ChatPage({ context }: { readonly context: PageContext }) {
   const [messagesLoading, setMessagesLoading] = useState(false);
   const [messagesError, setMessagesError] = useState("");
 
-  const [question, setQuestion] = useState("");
+  const [question, setQuestion] = useState(() => {
+    if (typeof window === "undefined") return "";
+    const initial = new URLSearchParams(window.location.search).get("soru");
+    return initial ? initial.slice(0, 2000) : "";
+  });
   const [streaming, setStreaming] = useState(false);
   const [streamDraft, setStreamDraft] = useState<StreamingDraft | null>(null);
   const [streamError, setStreamError] = useState<ChatSseErrorEvent | null>(null);

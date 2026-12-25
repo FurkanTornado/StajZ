@@ -1,18 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MouseEvent } from "react";
-import { Button } from "@stajz/ui";
+import { Button, buttonVariants, cn } from "@stajz/ui";
 import { classifyDocumentCheckError, IdempotencyKeyManager } from "./client.js";
 import { DocumentViewer } from "./DocumentViewer.js";
 import {
+  filterFindings,
   getLocationKey,
   groupFindingsByLocation,
+  isAttentionFinding,
   sortFindingsForDisplay,
   summarizeFindings,
+  type FindingFilter,
   type FindingLocationGroup,
 } from "./findings-model.js";
 import { FindingsPanel } from "./FindingsPanel.js";
 import type {
   AnalysisJobDetailResponse,
+  ApplicationDocumentItem,
   DocumentCheckClient,
   DocumentCheckErrorKind,
   DocumentFindingItem,
@@ -48,6 +52,35 @@ export interface DocumentCheckWorkspaceProps {
   readonly actionHintLabel?: string;
   readonly onNavigate?: (path: string) => void;
   readonly onVersionChange?: (versionId: string) => void;
+  readonly onSelectDocument?: (documentId: string) => void;
+}
+
+interface DocumentTabCounts {
+  readonly blocking: number;
+  readonly review: number;
+  readonly technical: number;
+}
+
+function tabSubtitle(
+  doc: ApplicationDocumentItem,
+  counts: DocumentTabCounts | undefined,
+  findingsLoaded: boolean,
+): string {
+  const current = doc.versions.find((v) => v.isCurrent) ?? doc.versions[0];
+  if (current?.analysisStatus === "queued" || current?.analysisStatus === "running") {
+    return "İnceleniyor…";
+  }
+  if (current?.analysisStatus === "failed") {
+    return "Teknik hata";
+  }
+  if (!findingsLoaded) {
+    return doc.applicationDocumentType;
+  }
+  const parts: string[] = [];
+  if ((counts?.blocking ?? 0) > 0) parts.push(`${counts!.blocking} eksik`);
+  if ((counts?.review ?? 0) > 0) parts.push(`${counts!.review} uyarı`);
+  if ((counts?.technical ?? 0) > 0) parts.push(`${counts!.technical} teknik hata`);
+  return parts.length > 0 ? parts.join(", ") : "Eksik yok";
 }
 
 function usePrefersReducedMotion(): boolean {
@@ -133,8 +166,16 @@ export function DocumentCheckWorkspace({
   actionHintLabel,
   onNavigate,
   onVersionChange,
+  onSelectDocument,
 }: DocumentCheckWorkspaceProps) {
   const reducedMotion = usePrefersReducedMotion();
+
+  const [appDocuments, setAppDocuments] = useState<readonly ApplicationDocumentItem[]>([]);
+  const [appFindingCounts, setAppFindingCounts] = useState<ReadonlyMap<string, DocumentTabCounts>>(
+    () => new Map(),
+  );
+  const [appFindingsLoaded, setAppFindingsLoaded] = useState(false);
+  const [findingFilter, setFindingFilter] = useState<FindingFilter>("attention");
 
   const [versionsData, setVersionsData] = useState<DocumentVersionsResponse | null>(null);
   const [versionMetaById, setVersionMetaById] = useState<ReadonlyMap<string, DocumentVersionMetadata>>(
@@ -194,10 +235,18 @@ export function DocumentCheckWorkspace({
     async (signal: AbortSignal): Promise<{
       readonly versions: DocumentVersionsResponse;
       readonly metadataByVersionId: ReadonlyMap<string, DocumentVersionMetadata>;
+      readonly applicationDocuments: readonly ApplicationDocumentItem[];
+      readonly findingCountsByDocumentId: ReadonlyMap<string, DocumentTabCounts>;
+      readonly applicationFindingsLoaded: boolean;
     }> => {
       let metadataByVersionId: ReadonlyMap<string, DocumentVersionMetadata> = new Map();
+      let applicationDocuments: readonly ApplicationDocumentItem[] = [];
+      const findingCountsByDocumentId = new Map<string, DocumentTabCounts>();
+      let applicationFindingsLoaded = false;
+
       if (applicationId !== undefined && applicationId.length > 0) {
         const appDocs = await client.getApplicationDocuments(applicationId, signal);
+        applicationDocuments = appDocs.items;
         const matchedDoc = appDocs.items.find((item) => item.documentId === documentId) ?? null;
         if (matchedDoc === null) {
           throw {
@@ -207,10 +256,42 @@ export function DocumentCheckWorkspace({
           };
         }
         metadataByVersionId = buildVersionMetadataMap(matchedDoc);
+
+        if (!client.isMockClient) {
+          try {
+            const response = await fetch(
+              `/api/v1/applications/${encodeURIComponent(applicationId)}/findings`,
+              { credentials: "include", cache: "no-store", signal },
+            );
+            if (response.ok) {
+              applicationFindingsLoaded = true;
+              const payload = (await response.json()) as {
+                blockingIssues?: ReadonlyArray<{ documentId: string }>;
+                aiWarnings?: ReadonlyArray<{ documentId: string }>;
+                uncertainItems?: ReadonlyArray<{ documentId: string }>;
+                technicalErrors?: ReadonlyArray<{ documentId: string }>;
+              };
+              const bump = (docId: string, key: keyof DocumentTabCounts) => {
+                const prev = findingCountsByDocumentId.get(docId) ?? {
+                  blocking: 0,
+                  review: 0,
+                  technical: 0,
+                };
+                findingCountsByDocumentId.set(docId, { ...prev, [key]: prev[key] + 1 });
+              };
+              for (const item of payload.blockingIssues ?? []) bump(item.documentId, "blocking");
+              for (const item of payload.aiWarnings ?? []) bump(item.documentId, "review");
+              for (const item of payload.uncertainItems ?? []) bump(item.documentId, "review");
+              for (const item of payload.technicalErrors ?? []) bump(item.documentId, "technical");
+            }
+          } catch {
+            // Sekme özet sayıları isteğe bağlıdır; belge görünümünü durdurmaz.
+          }
+        }
       }
 
       const versions = await client.getDocumentVersions(documentId, signal);
-      return { versions, metadataByVersionId };
+      return { versions, metadataByVersionId, applicationDocuments, findingCountsByDocumentId, applicationFindingsLoaded };
     },
     [applicationId, client, documentId],
   );
@@ -237,12 +318,15 @@ export function DocumentCheckWorkspace({
     setRetryError(null);
 
     void fetchVersionsAndMetadata(controller.signal)
-      .then(({ versions, metadataByVersionId }) => {
+      .then(({ versions, metadataByVersionId, applicationDocuments, findingCountsByDocumentId, applicationFindingsLoaded }) => {
         if (!active || controller.signal.aborted) return;
         versionsDataRef.current = versions;
         versionMetaByIdRef.current = metadataByVersionId;
         setVersionsData(versions);
         setVersionMetaById(metadataByVersionId);
+        setAppDocuments(applicationDocuments);
+        setAppFindingCounts(findingCountsByDocumentId);
+        setAppFindingsLoaded(applicationFindingsLoaded);
         const initialId = pickInitialVersionId(versions);
         setSelectedVersionId(initialId);
         setVersionsLoading(false);
@@ -343,8 +427,13 @@ export function DocumentCheckWorkspace({
           }
 
           if (snapshot.findings !== null && snapshot.findings.items.length > 0) {
-            const first = sortFindingsForDisplay(snapshot.findings.items)[0];
-            setSelectedFindingId(first?.findingId ?? null);
+            const sorted = sortFindingsForDisplay(snapshot.findings.items);
+            const firstAttention = sorted.find(isAttentionFinding);
+            setSelectedFindingId(firstAttention?.findingId ?? null);
+            setFindingFilter("attention");
+          } else {
+            setSelectedFindingId(null);
+            setFindingFilter("attention");
           }
         })
         .catch((error: unknown) => {
@@ -486,7 +575,14 @@ export function DocumentCheckWorkspace({
   ]);
 
   const findings = findingsData?.items ?? [];
-  const locationGroups = useMemo(() => groupFindingsByLocation(findings), [findings]);
+  const visibleFindingsForViewer = useMemo(
+    () => filterFindings(findings, findingFilter),
+    [findings, findingFilter],
+  );
+  const locationGroups = useMemo(
+    () => groupFindingsByLocation(visibleFindingsForViewer),
+    [visibleFindingsForViewer],
+  );
   const summary = useMemo(
     () =>
       summarizeFindings(
@@ -497,6 +593,27 @@ export function DocumentCheckWorkspace({
       ),
     [findings, client.isMockClient, selectedVersion, activeJob],
   );
+
+  function handleFilterChange(nextFilter: FindingFilter) {
+    setFindingFilter(nextFilter);
+    const nextList = sortFindingsForDisplay(filterFindings(findings, nextFilter));
+    if (selectedFindingId === null || !nextList.some((item) => item.findingId === selectedFindingId)) {
+      setSelectedFindingId(nextList[0]?.findingId ?? null);
+    }
+  }
+
+  function handleSelectDocumentTab(targetDocId: string) {
+    if (targetDocId === documentId) return;
+    if (onSelectDocument !== undefined) {
+      onSelectDocument(targetDocId);
+      return;
+    }
+    if (applicationId !== undefined && applicationId.length > 0 && onNavigate !== undefined) {
+      onNavigate(
+        `/basvurular/${encodeURIComponent(applicationId)}/belgeler/${encodeURIComponent(targetDocId)}`,
+      );
+    }
+  }
 
   const selectedFinding = useMemo(
     () => findings.find((item) => item.findingId === selectedFindingId) ?? null,
@@ -623,48 +740,51 @@ export function DocumentCheckWorkspace({
 
   function renderErrorCard(err: ErrorState, onRetry: () => void) {
     return (
-      <section
-        role="alert"
-        data-error-kind={err.kind}
-        className="space-y-4 rounded-2xl border border-destructive bg-[var(--destructive-background)] p-6 text-destructive"
-      >
-        <h1 className="text-xl font-semibold">{headingForErrorKind(err.kind)}</h1>
-        <p className="text-sm leading-6 text-foreground">{err.message}</p>
-        <div className="flex flex-wrap gap-3">
-          {err.kind === "unauthorized" ? (
-            <a
-              href="/login"
-              onClick={(event) => navigateOrFollow(event, "/login")}
-              style={{ color: "var(--primary-foreground)" }}
-              className="inline-flex min-h-11 items-center justify-center rounded-lg bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground"
-            >
-              Giriş yap
-            </a>
-          ) : (
-            err.retryable && (
-              <Button variant="default" onClick={onRetry}>
-                Yeniden dene
-              </Button>
-            )
-          )}
-          {backHref !== undefined && (
-            <a
-              href={backHref}
-              onClick={(event) => navigateOrFollow(event, backHref)}
-              className="inline-flex min-h-11 items-center justify-center rounded-lg border border-border bg-background px-4 py-2.5 text-sm font-semibold text-foreground"
-            >
-              {backLabel}
-            </a>
-          )}
-        </div>
-      </section>
+      <div className={readOnly ? "" : "mx-auto max-w-[88rem] px-4 py-8 sm:px-8"}>
+        <section
+          role="alert"
+          data-error-kind={err.kind}
+          className="space-y-4 rounded-2xl border border-destructive-border bg-destructive-background p-6 text-destructive"
+        >
+          <h1 className="text-xl font-semibold">{headingForErrorKind(err.kind)}</h1>
+          <p className="text-sm leading-6 text-foreground">{err.message}</p>
+          <div className="flex flex-wrap gap-3">
+            {err.kind === "unauthorized" ? (
+              <a
+                href="/login"
+                onClick={(event) => navigateOrFollow(event, "/login")}
+                className={buttonVariants({ variant: "default" })}
+              >
+                Giriş yap
+              </a>
+            ) : (
+              err.retryable && (
+                <Button variant="default" onClick={onRetry}>
+                  Yeniden dene
+                </Button>
+              )
+            )}
+            {backHref !== undefined && (
+              <a
+                href={backHref}
+                onClick={(event) => navigateOrFollow(event, backHref)}
+                className={buttonVariants({ variant: "outline" })}
+              >
+                {backLabel}
+              </a>
+            )}
+          </div>
+        </section>
+      </div>
     );
   }
 
   if (versionsLoading) {
     return (
-      <div role="status" className="rounded-2xl border border-border bg-secondary p-8 text-sm font-semibold text-foreground">
-        Belge kontrol bilgileri yükleniyor…
+      <div className={readOnly ? "" : "mx-auto max-w-[88rem] px-4 py-8 sm:px-8"}>
+        <div role="status" className="rounded-2xl border border-border bg-secondary p-6 text-sm font-semibold text-foreground">
+          Belge kontrol bilgileri yükleniyor…
+        </div>
       </div>
     );
   }
@@ -675,23 +795,25 @@ export function DocumentCheckWorkspace({
 
   if (versionsData === null || sortedVersions.length === 0 || selectedVersion === null) {
     return (
-      <section role="status" className="space-y-3 rounded-2xl border border-border bg-secondary p-6">
-        <h1 className="text-2xl font-semibold">Bu belge için henüz sürüm yok</h1>
-        <p className="text-sm text-muted-foreground">Belge yüklendikten sonra kontrol sonuçları burada görünür.</p>
-        {uploadNewVersionHref !== undefined && (
-          <a
-            href={uploadNewVersionHref}
-            onClick={(event) => navigateOrFollow(event, uploadNewVersionHref)}
-            style={{ color: "var(--accent-foreground)" }}
-            className="inline-flex min-h-11 items-center justify-center rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground"
-          >
-            Yeni sürüm yükle
-          </a>
-        )}
-      </section>
+      <div className={readOnly ? "" : "mx-auto max-w-[88rem] px-4 py-8 sm:px-8"}>
+        <section role="status" className="space-y-3 rounded-2xl border border-border bg-secondary p-6">
+          <h1 className="text-2xl font-semibold">Bu belge için henüz sürüm yok</h1>
+          <p className="text-sm text-muted-foreground">Belge yüklendikten sonra kontrol sonuçları burada görünür.</p>
+          {uploadNewVersionHref !== undefined && (
+            <a
+              href={uploadNewVersionHref}
+              onClick={(event) => navigateOrFollow(event, uploadNewVersionHref)}
+              className={buttonVariants({ variant: "accent" })}
+            >
+              Yeni sürüm yükle
+            </a>
+          )}
+        </section>
+      </div>
     );
   }
 
+  const attentionCount = summary.blockingCount + summary.reviewCount + summary.technicalErrorCount;
   const heroHeading = isAnalysisRunning
     ? effectiveAnalysisStatus === "queued"
       ? "Belge analiz sırasında"
@@ -700,323 +822,496 @@ export function DocumentCheckWorkspace({
       ? "Analiz tamamlanamadı"
       : summary.blockingCount > 0
         ? `Göndermeden önce ${summary.blockingCount} kesin eksik var`
-        : "Kesin eksik bulunmuyor";
+        : attentionCount > 0
+          ? `${attentionCount} bulgu inceleme bekliyor`
+          : "Kesin eksik bulunmuyor";
 
   const heroDescription = isAnalysisRunning
     ? "Kontrol tamamlandığında sonuçlar otomatik olarak yenilenir."
     : isAnalysisFailed
       ? "Bu durum sistem kaynaklı bir teknik hatadır; belge eksikliği sayılmaz. Analizi yeniden deneyebilirsiniz."
       : summary.blockingCount > 0
-        ? "Düzeltilmesi gereken alanlar belgenin üzerinde işaretli. Yalnızca kesin eksikler gönderimi engeller."
+        ? "Düzeltmen gereken yerler belgenin üzerinde işaretli. Yalnızca kesin eksikler gönderimi durdurur."
         : summary.reviewCount > 0 || summary.technicalErrorCount > 0
-          ? "Kesin eksik yok. Komisyon incelemesi uyarıları, belirsiz sonuçlar ve teknik hatalar gönderimi engellemez."
+          ? "Kesin eksik yok. Komisyon incelemesi uyarıları, belirsiz sonuçlar ve teknik hatalar gönderimi durdurmaz."
           : "Bu sürümde gönderimi engelleyen bir eksik bulunmadı.";
 
+  const showDocumentTabs = appDocuments.length > 0 && applicationId !== undefined && applicationId.length > 0;
+
   return (
-    <div className="space-y-5">
-      <header className={readOnly ? "rounded-xl border border-border bg-secondary px-5 py-4 text-foreground" : "rounded-2xl bg-primary px-5 py-6 text-primary-foreground sm:px-8 sm:py-7"}>
-        <div className={readOnly ? "flex flex-wrap items-center justify-between gap-3 text-[13px] text-muted-foreground" : "flex flex-wrap items-center justify-between gap-3 text-[13px] text-primary-foreground/80"}>
-          <div className="flex flex-wrap items-center gap-2">
-            {backHref !== undefined && (
-              <>
-                <a
-                  href={backHref}
-                  onClick={(event) => navigateOrFollow(event, backHref)}
-                  className="inline-flex min-h-11 items-center underline underline-offset-4 hover:text-white focus-visible:outline-accent"
-                >
-                  {backLabel}
-                </a>
-                <span aria-hidden="true">/</span>
-              </>
-            )}
-            <span className={readOnly ? "font-semibold" : "font-semibold text-white"}>{versionsData.applicationDocumentType}</span>
-            {selectedVersionMeta?.fileNameSafe !== undefined && (
-              <span className={readOnly ? "text-muted-foreground" : "text-primary-foreground/75"}>· {selectedVersionMeta.fileNameSafe}</span>
-            )}
-          </div>
-
-          {(summary.hasMockAi || client.isMockClient) && (
-            <span
-              data-mock-badge="true"
-              className={readOnly ? "rounded-md bg-background px-2.5 py-1 text-[13px] font-semibold text-foreground" : "rounded-md bg-white/15 px-2.5 py-1 text-[13px] font-semibold text-accent"}
-            >
-              {client.isMockClient ? "Örnek veri · Mock AI" : "Mock AI sonucu"}
-            </span>
+    <div className={readOnly ? "space-y-3" : ""}>
+      {readOnly ? (
+        <header className="space-y-3 rounded-xl border border-border bg-secondary px-4 py-3 text-foreground">
+          {showDocumentTabs && (
+            <div role="tablist" aria-label="Başvuru belgeleri" className="flex flex-wrap gap-2">
+              {appDocuments.map((doc) => {
+                const isActiveDoc = doc.documentId === documentId;
+                const current = doc.versions.find((v) => v.isCurrent) ?? doc.versions[0];
+                const counts = appFindingCounts.get(doc.documentId);
+                return (
+                  <button
+                    key={doc.documentId}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActiveDoc}
+                    onClick={() => handleSelectDocumentTab(doc.documentId)}
+                    className={cn(
+                      "inline-flex min-h-11 cursor-pointer flex-col items-start justify-center rounded-lg border px-3.5 py-1.5 text-left text-sm font-semibold focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-ring",
+                      isActiveDoc
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-background text-foreground hover:bg-muted",
+                    )}
+                  >
+                    <span className="max-w-[16rem] truncate">{current?.fileNameSafe ?? doc.applicationDocumentType}</span>
+                    <span className={cn("text-[13px] font-normal", isActiveDoc ? "text-white/80" : "text-muted-foreground")}>
+                      {doc.applicationDocumentType} · {tabSubtitle(doc, counts, appFindingsLoaded)}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           )}
-        </div>
 
-        <div className="mt-4 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
-          <div className="min-w-0 space-y-2">
-            <h1 className="text-2xl font-semibold tracking-tight sm:text-4xl">{heroHeading}</h1>
-            <p className={readOnly ? "text-sm text-muted-foreground" : "max-w-2xl text-sm leading-6 text-primary-foreground/85 sm:text-base"}>
-              {heroDescription}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            {uploadNewVersionHref !== undefined && (
-              <a
-                href={uploadNewVersionHref}
-                onClick={(event) => navigateOrFollow(event, uploadNewVersionHref)}
-                style={{ color: "var(--accent-foreground)" }}
-                className="inline-flex min-h-11 items-center justify-center rounded-lg bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground hover:opacity-90 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <label htmlFor="document-version-select" className="text-sm font-semibold text-foreground">
+                Sürüm
+              </label>
+              <select
+                id="document-version-select"
+                value={selectedVersion.versionId}
+                onChange={(event) => setSelectedVersionId(event.target.value)}
+                className="min-h-11 rounded-lg border border-input bg-background px-3 py-2 text-sm font-semibold text-foreground focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-ring"
               >
-                Yeni sürüm yükle
-              </a>
-            )}
-            {!readOnly && <button
-              type="button"
-              disabled={isAnalysisRunning || retryBusy || versionLoading}
-              onClick={() => {
-                void handleRetryAnalysis();
-              }}
-              className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-white/30 bg-transparent px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {retryBusy ? "Analiz başlatılıyor…" : "Yeniden analiz"}
-            </button>}
-            {client.isMockClient ? (
-              <button
-                type="button"
-                disabled={binaryBytes === null || binaryBytes.byteLength === 0}
-                onClick={handleMockDownload}
-                className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-white/30 bg-transparent px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Dosyayı indir
-              </button>
-            ) : (
-              <a
-                href={client.getDownloadUrl(selectedVersion.versionId)}
-                download={selectedVersionMeta?.fileNameSafe}
-                className={readOnly ? "inline-flex min-h-11 items-center justify-center rounded-lg border border-border px-4 py-2.5 text-sm font-semibold" : "inline-flex min-h-11 items-center justify-center rounded-lg border border-white/30 bg-transparent px-4 py-2.5 text-sm font-semibold text-white hover:bg-white/10"}
-              >
-                Dosyayı indir
-              </a>
-            )}
-          </div>
-        </div>
+                {sortedVersions.map((ver) => (
+                  <option key={ver.versionId} value={ver.versionId}>
+                    Sürüm {ver.versionNumber} {ver.isCurrent ? "(Güncel)" : "(Eski)"} · {formatDateTime(ver.createdAt)}
+                  </option>
+                ))}
+              </select>
 
-        <div className={readOnly ? "mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4" : "mt-6 flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-4"}>
-          <div className="flex flex-wrap items-center gap-3">
-            <label htmlFor="document-version-select" className={readOnly ? "text-sm font-semibold" : "text-sm font-semibold text-white"}>
-              Belge sürümü
-            </label>
-            <select
-              id="document-version-select"
-              value={selectedVersion.versionId}
-              onChange={(event) => setSelectedVersionId(event.target.value)}
-              className="min-h-11 rounded-lg border border-white/30 bg-background px-3 py-2 text-sm font-semibold text-foreground focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            >
-              {sortedVersions.map((ver) => (
-                <option key={ver.versionId} value={ver.versionId}>
-                  Sürüm {ver.versionNumber} {ver.isCurrent ? "(Güncel)" : "(Eski)"} · {formatDateTime(ver.createdAt)}
-                </option>
-              ))}
-            </select>
-          </div>
+              {!isAnalysisRunning && !isAnalysisFailed && versionError === null && (
+                <div className="flex flex-wrap gap-1.5 text-[13px] font-semibold">
+                  <span className="rounded-md border border-border bg-background px-2.5 py-1 text-foreground">
+                    Kesin eksik: {summary.blockingCount}
+                  </span>
+                  <span className="rounded-md border border-border bg-background px-2.5 py-1 text-foreground">
+                    Komisyon bakacak: {summary.reviewCount}
+                  </span>
+                  {summary.passCount > 0 && (
+                    <span className="rounded-md border border-border bg-background px-2.5 py-1 text-foreground">
+                      Geçerli: {summary.passCount}
+                    </span>
+                  )}
+                  {summary.technicalErrorCount > 0 && (
+                    <span className="rounded-md border border-border bg-background px-2.5 py-1 text-foreground">
+                      Teknik hata: {summary.technicalErrorCount}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
 
-          {!isAnalysisRunning && !isAnalysisFailed && versionError === null && (
-            <div className="flex flex-wrap gap-2 text-[13px] font-semibold">
-              <span className={readOnly ? "rounded-md bg-background px-2.5 py-1 text-foreground" : "rounded-md bg-white/15 px-2.5 py-1 text-white"}>
-                Kesin eksik: {summary.blockingCount}
-              </span>
-              <span className={readOnly ? "rounded-md bg-background px-2.5 py-1 text-foreground" : "rounded-md bg-white/15 px-2.5 py-1 text-white"}>
-                Komisyon bakacak: {summary.reviewCount}
-              </span>
-              {summary.passCount > 0 && (
-                <span className={readOnly ? "rounded-md bg-background px-2.5 py-1 text-foreground" : "rounded-md bg-white/15 px-2.5 py-1 text-white"}>
-                  Geçerli: {summary.passCount}
+            <div className="flex flex-wrap items-center gap-2">
+              {(summary.hasMockAi || client.isMockClient) && (
+                <span
+                  data-mock-badge="true"
+                  className="rounded-md border border-border bg-background px-2.5 py-1 text-[13px] font-semibold text-foreground"
+                >
+                  {client.isMockClient ? "Örnek veri · Mock AI" : "Mock AI sonucu"}
                 </span>
               )}
-              {summary.technicalErrorCount > 0 && (
-                <span className={readOnly ? "rounded-md bg-background px-2.5 py-1 text-foreground" : "rounded-md bg-white/15 px-2.5 py-1 text-accent"}>
-                  Teknik hata: {summary.technicalErrorCount}
+              {client.isMockClient ? (
+                <button
+                  type="button"
+                  disabled={binaryBytes === null || binaryBytes.byteLength === 0}
+                  onClick={handleMockDownload}
+                  className={buttonVariants({ variant: "outline" })}
+                >
+                  Dosyayı indir
+                </button>
+              ) : (
+                <a
+                  href={client.getDownloadUrl(selectedVersion.versionId)}
+                  download={selectedVersionMeta?.fileNameSafe}
+                  className={buttonVariants({ variant: "outline" })}
+                >
+                  Dosyayı indir
+                </a>
+              )}
+            </div>
+          </div>
+        </header>
+      ) : (
+        <header className="bg-primary text-primary-foreground">
+          <div className={cn("mx-auto max-w-[88rem] px-4 pt-5 sm:px-8 sm:pt-6", showDocumentTabs ? "pb-0" : "pb-6")}>
+            <div className="flex flex-wrap items-center justify-between gap-3 text-[13px] text-white/80">
+              <div className="flex flex-wrap items-center gap-2">
+                {backHref !== undefined && (
+                  <>
+                    <a
+                      href={backHref}
+                      onClick={(event) => navigateOrFollow(event, backHref)}
+                      className="inline-flex min-h-11 items-center underline underline-offset-4 hover:text-white focus-visible:outline-accent"
+                    >
+                      {backLabel}
+                    </a>
+                    <span aria-hidden="true">/</span>
+                  </>
+                )}
+                <span className="font-semibold text-white">{versionsData.applicationDocumentType}</span>
+                {selectedVersionMeta?.fileNameSafe !== undefined && (
+                  <span className="text-white/80">· {selectedVersionMeta.fileNameSafe}</span>
+                )}
+              </div>
+
+              {(summary.hasMockAi || client.isMockClient) && (
+                <span
+                  data-mock-badge="true"
+                  className="rounded-md bg-white/15 px-2.5 py-1 text-[13px] font-semibold text-accent"
+                >
+                  {client.isMockClient ? "Örnek veri · Mock AI" : "Mock AI sonucu"}
                 </span>
               )}
             </div>
-          )}
-        </div>
-      </header>
 
-      {retryError !== null && (
-        <section
-          role="alert"
-          data-retry-error-kind={retryError.kind}
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive bg-[var(--destructive-background)] px-4 py-3 text-sm text-destructive"
-        >
-          <div className="min-w-0 space-y-0.5">
-            <p className="font-semibold">{headingForErrorKind(retryError.kind)}</p>
-            <p className="text-foreground">{retryError.message}</p>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {retryError.retryable && (
-              <Button
-                variant="default"
-                disabled={retryBusy}
-                onClick={() => {
-                  void handleRetryAnalysis();
-                }}
-              >
-                Yeniden dene
-              </Button>
-            )}
-            <button
-              type="button"
-              onClick={() => setRetryError(null)}
-              className="inline-flex min-h-11 cursor-pointer items-center justify-center rounded-lg border border-border bg-background px-3.5 py-2 text-sm font-semibold text-foreground hover:bg-secondary"
-            >
-              Kapat
-            </button>
-          </div>
-        </section>
-      )}
-
-      {isOldVersion && (
-        <section
-          role="status"
-          data-old-version-banner="true"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-[var(--warning)] bg-[var(--warning-background)] px-4 py-3 text-sm text-foreground"
-        >
-          <div className="space-y-0.5">
-            <p className="font-semibold text-[var(--warning)]">Bu eski sürüm</p>
-            <p className="text-foreground">
-              Sürüm {selectedVersion.versionNumber} görüntüleniyor.
-              {currentVersion !== null
-                ? ` Güncel sürüm Sürüm ${currentVersion.versionNumber} olarak kayıtlı; eski sürüm bulguları gönderimi etkilemez.`
-                : ""}
-            </p>
-          </div>
-          {currentVersion !== null && (
-            <Button
-              variant="default"
-              onClick={() => setSelectedVersionId(currentVersion.versionId)}
-            >
-              Güncel sürüme geç (Sürüm {currentVersion.versionNumber})
-            </Button>
-          )}
-        </section>
-      )}
-
-      {versionError !== null ? (
-        renderErrorCard(versionError, () => setVersionReloadTick((n) => n + 1))
-      ) : (
-        <div className="grid min-w-0 overflow-hidden rounded-2xl border border-border bg-background lg:grid-cols-[minmax(0,1fr)_22rem]">
-          <section
-            aria-label="Belge görünümü"
-            className="min-w-0 bg-muted p-4 sm:p-6"
-          >
-            {versionLoading ? (
-              <div role="status" className="rounded-xl border border-border bg-background p-6 text-sm font-semibold text-muted-foreground">
-                Sürüm {selectedVersion.versionNumber} yükleniyor…
+            <div className="mt-2 flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+              <div className="min-w-0 space-y-1.5">
+                <h1 className="text-2xl font-semibold tracking-tight sm:text-4xl">{heroHeading}</h1>
+                <p className="max-w-2xl text-sm leading-6 text-white/85">
+                  {heroDescription}
+                </p>
               </div>
-            ) : (
-              <DocumentViewer
-                preview={previewData?.safeContent ?? null}
-                binaryBytes={binaryBytes}
-                mimeType={selectedVersion.mimeType}
-                locationGroups={isAnalysisRunning ? [] : locationGroups}
-                selectedLocationKey={isAnalysisRunning ? null : selectedLocationKey}
-                selectedFindingId={isAnalysisRunning ? null : selectedFindingId}
-                reducedMotion={reducedMotion}
-                focusMarkerSignal={focusMarkerSignal}
-                onActivateGroup={handleActivateGroup}
-                onJumpToFindings={handleJumpToFindings}
-              />
-            )}
-          </section>
 
-          <div className="min-w-0 border-t border-border bg-background p-4 sm:p-5 lg:border-t-0 lg:border-l">
-            {onRevisionFinding && selectedFinding && !isOldVersion && <button type="button"
-              className="mb-4 min-h-11 w-full rounded-lg border border-border bg-secondary px-3 font-semibold"
-              onClick={() => onRevisionFinding(selectedFinding, selectedVersion.versionId)}>Düzeltme maddesine ekle</button>}
-            {versionLoading ? (
-              <p role="status" className="text-sm text-muted-foreground">
-                Bulgular hazırlanıyor…
-              </p>
-            ) : isAnalysisRunning ? (
-              <section role="status" className="space-y-3 rounded-xl border border-border bg-secondary p-4">
-                <p className="text-base font-semibold text-foreground">
-                  {effectiveAnalysisStatus === "queued"
-                    ? "Analiz sırada bekliyor…"
-                    : "Analiz sürüyor…"}
-                </p>
-                <p className="text-sm leading-6 text-muted-foreground">
-                  Belge kuralları kontrol ediliyor. Sayfa açık kaldığı sürece sonuç otomatik yenilenir; sayfadan çıkınca kontrol arka planda devam eder.
-                </p>
-                <div aria-hidden="true" className="h-2 w-full overflow-hidden rounded-full bg-muted">
-                  <div
-                    className={
-                      "h-full w-2/5 rounded-full bg-primary " +
-                      (reducedMotion ? "" : "animate-pulse")
-                    }
-                  />
-                </div>
-              </section>
-            ) : isAnalysisFailed ? (
-              <section role="alert" className="space-y-4 rounded-xl border border-border bg-secondary p-4">
-                <div className="space-y-1.5">
-                  <span className="inline-block rounded-md border border-border bg-background px-2 py-0.5 text-[13px] font-semibold text-foreground">
-                    Teknik hata
-                  </span>
-                  <h2 className="text-lg font-semibold text-foreground">
-                    Analiz tamamlanamadı
-                  </h2>
-                  <p className="text-sm leading-6 text-foreground">
-                    Bu durum sistem veya analiz servisinden kaynaklanan bir teknik hatadır; belge eksikliği sayılmaz ve başvuruyu otomatik reddetmez.
-                  </p>
-                  {activeJob?.errorSummary !== undefined && activeJob.errorSummary.length > 0 && (
-                    <p className="rounded-lg border border-border bg-background p-3 text-[13px] text-muted-foreground">
-                      {activeJob.errorSummary}
-                    </p>
-                  )}
-                </div>
-
-                {retryError !== null && (
-                  <p role="alert" className="rounded-lg border border-destructive bg-[var(--destructive-background)] p-3 text-[13px] text-destructive">
-                    {retryError.message}
-                  </p>
+              <div className="flex flex-wrap items-center gap-2.5 lg:shrink-0 lg:flex-nowrap">
+                {uploadNewVersionHref !== undefined && (
+                  <a
+                    href={uploadNewVersionHref}
+                    onClick={(event) => navigateOrFollow(event, uploadNewVersionHref)}
+                    className={buttonVariants({ variant: "accent" })}
+                  >
+                    Yeni sürüm yükle
+                  </a>
                 )}
-
-                {!readOnly && <Button
-                  variant="default"
-                  className="w-full"
-                  disabled={retryBusy}
+                <button
+                  type="button"
+                  disabled={isAnalysisRunning || retryBusy || versionLoading}
                   onClick={() => {
                     void handleRetryAnalysis();
                   }}
+                  className={buttonVariants({ variant: "outline-dark" })}
                 >
-                  {retryBusy ? "Analiz başlatılıyor…" : "Yeniden analiz et"}
-                </Button>}
-
-                {findings.length > 0 && (
-                  <div className="border-t border-border pt-4">
-                    <FindingsPanel
-                      findings={findings}
-                      summary={summary}
-                      selectedFindingId={selectedFindingId}
-                      reducedMotion={reducedMotion}
-                      focusFindingSignal={focusFindingSignal}
-                      {...(actionHintLabel !== undefined ? { actionHintLabel } : {})}
-                      onSelectFinding={setSelectedFindingId}
-                      onJumpToMarker={handleJumpToMarker}
-                    />
-                  </div>
+                  {retryBusy ? "Analiz başlatılıyor…" : "Yeniden analiz"}
+                </button>
+                {client.isMockClient ? (
+                  <button
+                    type="button"
+                    disabled={binaryBytes === null || binaryBytes.byteLength === 0}
+                    onClick={handleMockDownload}
+                    className={buttonVariants({ variant: "outline-dark" })}
+                  >
+                    Dosyayı indir
+                  </button>
+                ) : (
+                  <a
+                    href={client.getDownloadUrl(selectedVersion.versionId)}
+                    download={selectedVersionMeta?.fileNameSafe}
+                    className={buttonVariants({ variant: "outline-dark" })}
+                  >
+                    Dosyayı indir
+                  </a>
                 )}
-              </section>
-            ) : (
-              <FindingsPanel
-                findings={findings}
-                summary={summary}
-                selectedFindingId={selectedFindingId}
-                reducedMotion={reducedMotion}
-                focusFindingSignal={focusFindingSignal}
-                {...(actionHintLabel !== undefined ? { actionHintLabel } : {})}
-                onSelectFinding={setSelectedFindingId}
-                onJumpToMarker={handleJumpToMarker}
-              />
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-white/15 py-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <label htmlFor="document-version-select" className="text-sm font-semibold text-white">
+                  Belge sürümü
+                </label>
+                <select
+                  id="document-version-select"
+                  value={selectedVersion.versionId}
+                  onChange={(event) => setSelectedVersionId(event.target.value)}
+                  className="min-h-11 rounded-lg border border-white/30 bg-background px-3 py-2 text-sm font-semibold text-foreground focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                >
+                  {sortedVersions.map((ver) => (
+                    <option key={ver.versionId} value={ver.versionId}>
+                      Sürüm {ver.versionNumber} {ver.isCurrent ? "(Güncel)" : "(Eski)"} · {formatDateTime(ver.createdAt)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {!isAnalysisRunning && !isAnalysisFailed && versionError === null && (
+                <div className="flex flex-wrap gap-2 text-[13px] font-semibold">
+                  <span className="rounded-md bg-white/15 px-2.5 py-1 text-white">
+                    Kesin eksik: {summary.blockingCount}
+                  </span>
+                  <span className="rounded-md bg-white/15 px-2.5 py-1 text-white">
+                    Komisyon bakacak: {summary.reviewCount}
+                  </span>
+                  {summary.passCount > 0 && (
+                    <span className="rounded-md bg-white/15 px-2.5 py-1 text-white">
+                      Geçerli: {summary.passCount}
+                    </span>
+                  )}
+                  {summary.technicalErrorCount > 0 && (
+                    <span className="rounded-md bg-white/15 px-2.5 py-1 text-accent">
+                      Teknik hata: {summary.technicalErrorCount}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {showDocumentTabs && (
+              <div
+                role="tablist"
+                aria-label="Başvuru belgeleri"
+                className="mt-1 flex flex-col gap-1.5 pb-3 sm:flex-row sm:items-end sm:gap-2 sm:pb-0"
+              >
+                {appDocuments.map((doc) => {
+                  const isActiveDoc = doc.documentId === documentId;
+                  const current = doc.versions.find((v) => v.isCurrent) ?? doc.versions[0];
+                  const counts = appFindingCounts.get(doc.documentId);
+                  return (
+                    <button
+                      key={doc.documentId}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActiveDoc}
+                      onClick={() => handleSelectDocumentTab(doc.documentId)}
+                      className={cn(
+                        "flex min-h-11 min-w-0 cursor-pointer flex-col items-start justify-center rounded-xl px-4 py-2.5 text-left transition-colors focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-accent sm:min-w-[13rem] sm:rounded-t-xl sm:rounded-b-none",
+                        isActiveDoc
+                          ? "bg-muted text-foreground"
+                          : "bg-white/10 text-white hover:bg-white/15",
+                      )}
+                    >
+                      <span className="w-full truncate text-sm font-semibold">
+                        {current?.fileNameSafe ?? doc.applicationDocumentType}
+                      </span>
+                      <span
+                        className={cn(
+                          "text-[13px]",
+                          isActiveDoc ? "text-muted-foreground" : "text-white/80",
+                        )}
+                      >
+                        {tabSubtitle(doc, counts, appFindingsLoaded)}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             )}
           </div>
-        </div>
+        </header>
       )}
+
+      <div className={readOnly ? "space-y-3" : "mx-auto max-w-[88rem] space-y-4 px-0 sm:px-0"}>
+        {retryError !== null && (
+          <div className={readOnly ? "" : "px-4 pt-4 sm:px-8"}>
+            <section
+              role="alert"
+              data-retry-error-kind={retryError.kind}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive-border bg-destructive-background px-4 py-3 text-sm text-destructive"
+            >
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-semibold">{headingForErrorKind(retryError.kind)}</p>
+                <p className="text-foreground">{retryError.message}</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {retryError.retryable && (
+                  <Button
+                    variant="default"
+                    disabled={retryBusy}
+                    onClick={() => {
+                      void handleRetryAnalysis();
+                    }}
+                  >
+                    Yeniden dene
+                  </Button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setRetryError(null)}
+                  className={buttonVariants({ variant: "outline" })}
+                >
+                  Kapat
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
+
+        {isOldVersion && (
+          <div className={readOnly ? "" : "px-4 pt-4 sm:px-8"}>
+            <section
+              role="status"
+              data-old-version-banner="true"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-xl border-2 border-warning-border bg-warning-background px-4 py-3 text-sm text-foreground"
+            >
+              <div className="space-y-0.5">
+                <p className="font-semibold text-warning">Bu eski sürüm</p>
+                <p className="text-foreground">
+                  Sürüm {selectedVersion.versionNumber} görüntüleniyor.
+                  {currentVersion !== null
+                    ? ` Güncel sürüm Sürüm ${currentVersion.versionNumber} olarak kayıtlı; eski sürüm bulguları gönderimi etkilemez.`
+                    : ""}
+                </p>
+              </div>
+              {currentVersion !== null && (
+                <Button
+                  variant="default"
+                  onClick={() => setSelectedVersionId(currentVersion.versionId)}
+                >
+                  Güncel sürüme geç (Sürüm {currentVersion.versionNumber})
+                </Button>
+              )}
+            </section>
+          </div>
+        )}
+
+        {versionError !== null ? (
+          renderErrorCard(versionError, () => setVersionReloadTick((n) => n + 1))
+        ) : (
+          <div
+            className={cn(
+              "grid min-w-0 bg-background lg:grid-cols-[minmax(0,1fr)_23rem]",
+              readOnly ? "overflow-hidden rounded-xl border border-border" : "border-b border-border",
+            )}
+          >
+            <section
+              aria-label="Belge görünümü"
+              className="min-w-0 bg-muted p-4 sm:p-6"
+            >
+              {versionLoading ? (
+                <div role="status" className="rounded-xl border border-border bg-background p-6 text-sm font-semibold text-muted-foreground">
+                  Sürüm {selectedVersion.versionNumber} yükleniyor…
+                </div>
+              ) : (
+                <DocumentViewer
+                  preview={previewData?.safeContent ?? null}
+                  binaryBytes={binaryBytes}
+                  mimeType={selectedVersion.mimeType}
+                  locationGroups={isAnalysisRunning ? [] : locationGroups}
+                  selectedLocationKey={isAnalysisRunning ? null : selectedLocationKey}
+                  selectedFindingId={isAnalysisRunning ? null : selectedFindingId}
+                  reducedMotion={reducedMotion}
+                  focusMarkerSignal={focusMarkerSignal}
+                  onActivateGroup={handleActivateGroup}
+                  onJumpToFindings={handleJumpToFindings}
+                />
+              )}
+            </section>
+
+            <div className="min-w-0 border-t border-border bg-background p-4 sm:p-5 lg:border-t-0 lg:border-l">
+              {onRevisionFinding && selectedFinding && !isOldVersion && (
+                <button
+                  type="button"
+                  className={cn(buttonVariants({ variant: "outline" }), "mb-4 w-full bg-secondary")}
+                  onClick={() => onRevisionFinding(selectedFinding, selectedVersion.versionId)}
+                >
+                  Düzeltme maddesine ekle
+                </button>
+              )}
+              {versionLoading ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                  Bulgular hazırlanıyor…
+                </p>
+              ) : isAnalysisRunning ? (
+                <section role="status" className="space-y-3 rounded-xl border border-border bg-secondary p-4">
+                  <p className="text-base font-semibold text-foreground">
+                    {effectiveAnalysisStatus === "queued"
+                      ? "Analiz sırada bekliyor…"
+                      : "Analiz sürüyor…"}
+                  </p>
+                  <p className="text-sm leading-6 text-muted-foreground">
+                    Belge kuralları kontrol ediliyor. Sayfa açık kaldığı sürece sonuç otomatik yenilenir; sayfadan çıkınca kontrol arka planda devam eder.
+                  </p>
+                  <div aria-hidden="true" className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                    <div
+                      className={
+                        "h-full w-2/5 rounded-full bg-primary " +
+                        (reducedMotion ? "" : "animate-pulse")
+                      }
+                    />
+                  </div>
+                </section>
+              ) : isAnalysisFailed ? (
+                <section role="alert" className="space-y-4 rounded-xl border border-border bg-secondary p-4">
+                  <div className="space-y-1.5">
+                    <span className="inline-block rounded-md border border-border bg-background px-2 py-0.5 text-[13px] font-semibold text-foreground">
+                      Teknik hata
+                    </span>
+                    <h2 className="text-lg font-semibold text-foreground">
+                      Analiz tamamlanamadı
+                    </h2>
+                    <p className="text-sm leading-6 text-foreground">
+                      Bu durum sistem veya analiz servisinden kaynaklanan bir teknik hatadır; belge eksikliği sayılmaz ve başvuruyu otomatik reddetmez.
+                    </p>
+                    {activeJob?.errorSummary !== undefined && activeJob.errorSummary.length > 0 && (
+                      <p className="rounded-lg border border-border bg-background p-3 text-[13px] text-muted-foreground">
+                        {activeJob.errorSummary}
+                      </p>
+                    )}
+                  </div>
+
+                  {retryError !== null && (
+                    <p role="alert" className="rounded-lg border border-destructive-border bg-destructive-background p-3 text-[13px] text-destructive">
+                      {retryError.message}
+                    </p>
+                  )}
+
+                  {!readOnly && (
+                    <Button
+                      variant="default"
+                      className="w-full"
+                      disabled={retryBusy}
+                      onClick={() => {
+                        void handleRetryAnalysis();
+                      }}
+                    >
+                      {retryBusy ? "Analiz başlatılıyor…" : "Yeniden analiz et"}
+                    </Button>
+                  )}
+
+                  {findings.length > 0 && (
+                    <div className="border-t border-border pt-4">
+                      <FindingsPanel
+                        findings={findings}
+                        summary={summary}
+                        selectedFindingId={selectedFindingId}
+                        reducedMotion={reducedMotion}
+                        focusFindingSignal={focusFindingSignal}
+                        filter={findingFilter}
+                        onFilterChange={handleFilterChange}
+                        {...(actionHintLabel !== undefined ? { actionHintLabel } : {})}
+                        onSelectFinding={setSelectedFindingId}
+                        onJumpToMarker={handleJumpToMarker}
+                      />
+                    </div>
+                  )}
+                </section>
+              ) : (
+                <FindingsPanel
+                  findings={findings}
+                  summary={summary}
+                  selectedFindingId={selectedFindingId}
+                  reducedMotion={reducedMotion}
+                  focusFindingSignal={focusFindingSignal}
+                  filter={findingFilter}
+                  onFilterChange={handleFilterChange}
+                  {...(actionHintLabel !== undefined ? { actionHintLabel } : {})}
+                  onSelectFinding={setSelectedFindingId}
+                  onJumpToMarker={handleJumpToMarker}
+                />
+              )}
+            </div>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

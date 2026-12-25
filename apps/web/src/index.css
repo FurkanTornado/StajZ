@@ -13,13 +13,24 @@
   font-optical-sizing: auto;
 }
 
-* { box-sizing: border-box; }
-html, body, #root { min-height: 100%; margin: 0; }
-body { min-width: 320px; overflow-x: hidden; }
-button, input, select { font: inherit; }
-a { color: inherit; }
-:focus-visible { outline: 3px solid var(--ring); outline-offset: 3px; }
-::selection { background: var(--accent); color: var(--accent-foreground); }
+@layer base {
+  * { box-sizing: border-box; }
+  html, body, #root { min-height: 100%; margin: 0; }
+  body { min-width: 320px; overflow-x: hidden; }
+  button, input, select, textarea { font: inherit; }
+  a { color: inherit; }
+  :focus-visible { outline: 3px solid var(--ring); outline-offset: 3px; }
+  ::selection { background: var(--accent); color: var(--accent-foreground); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto !important; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
 
 .marker-hit-area::before {
   content: "";

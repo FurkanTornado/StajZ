@@ -145,18 +145,33 @@ function LoginView({ onLogin }: { onLogin: (accountHandle: string) => Promise<vo
 type ShellProps = {
   user: SessionUser | null;
   pathname: string;
+  fullBleed: boolean;
   navigate: (path: string) => void;
   onLogout: () => Promise<void>;
   children: ReactNode;
 };
 
-function Shell({ user, pathname, navigate, onLogout, children }: ShellProps) {
+function Shell({ user, pathname, fullBleed, navigate, onLogout, children }: ShellProps) {
   const [logoutError, setLogoutError] = useState("");
+  const [menuOpen, setMenuOpen] = useState(false);
   const links = [
     { path: "/", label: user === null ? "Giriş" : "Ana sayfa" },
     ...featureRoutes.flatMap((route) =>
       route.navLabel !== undefined && route.path !== "/" && canOpen(route, user) ? [{ path: route.path, label: route.navLabel }] : []),
   ];
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMenuOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [menuOpen]);
 
   async function logout() {
     setLogoutError("");
@@ -169,44 +184,109 @@ function Shell({ user, pathname, navigate, onLogout, children }: ShellProps) {
 
   return (
     <div className="min-h-svh bg-background">
-      <a href="#icerik" className="sr-only focus:not-sr-only focus:block focus:min-h-11 focus:p-3">İçeriğe geç</a>
+      <a href="#icerik" className="sr-only focus:not-sr-only focus:block focus:min-h-11 focus:bg-accent focus:p-3 focus:font-semibold focus:text-accent-foreground">İçeriğe geç</a>
       <header className="bg-primary text-primary-foreground">
-        <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 px-4 py-4 sm:flex-row sm:items-center sm:justify-between sm:px-8">
-          <div className="flex min-w-0 items-center justify-between gap-4">
-            <a href="/" onClick={(event) => followLink(event, "/", navigate)} className="inline-flex min-h-11 min-w-11 shrink-0 items-center text-xl font-bold tracking-tight focus-visible:rounded-sm focus-visible:outline-accent">StajZ</a>
-            <nav aria-label="Ana menü" className="flex flex-wrap">
-              {links.map((link) => (
-                <a
-                  key={link.path}
-                  href={link.path}
-                  aria-current={pathname === link.path ? "page" : undefined}
-                  onClick={(event) => followLink(event, link.path, navigate)}
-                  className="min-h-11 rounded-md px-3 py-3 text-sm font-semibold text-white/80 aria-[current=page]:text-white aria-[current=page]:underline aria-[current=page]:underline-offset-8 focus-visible:outline-accent"
-                >
-                  {link.label}
-                </a>
-              ))}
-              {user && <NotificationLink pathname={pathname} navigate={navigate} />}
+        <div className="mx-auto flex w-full max-w-6xl items-center justify-between gap-2 px-4 py-2 sm:px-8 lg:gap-4 lg:py-3">
+          <div className="flex min-w-0 items-center gap-3 lg:gap-5">
+            <a href="/" onClick={(event) => followLink(event, "/", navigate)} className="inline-flex min-h-11 shrink-0 items-center text-xl font-bold tracking-tight focus-visible:rounded-sm focus-visible:outline-accent">StajZ</a>
+            <nav aria-label="Ana menü" className="hidden items-center gap-1 lg:flex">
+              {links.map((link) => {
+                const current = link.path === "/" ? pathname === "/" : pathname === link.path || pathname.startsWith(link.path + "/");
+                return (
+                  <a
+                    key={link.path}
+                    href={link.path}
+                    aria-current={current ? "page" : undefined}
+                    onClick={(event) => followLink(event, link.path, navigate)}
+                    className="inline-flex min-h-11 items-center whitespace-nowrap rounded-md px-2.5 text-sm font-semibold text-white/80 hover:text-white aria-[current=page]:text-white aria-[current=page]:underline aria-[current=page]:underline-offset-8 focus-visible:outline-accent"
+                  >
+                    {link.label}
+                  </a>
+                );
+              })}
             </nav>
           </div>
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/15 pt-3 sm:border-0 sm:pt-0">
+
+          <div className="flex shrink-0 items-center gap-2 lg:gap-3">
             {user !== null && (
               <>
-                <div className="min-w-0">
-                  <p className="text-[13px] text-white/70">{roleLabel(activeRoleOf(user))}</p>
-                  <p className="max-w-[14rem] truncate text-sm font-semibold" title={user.displayName}>{user.displayName}</p>
+                <div className="hidden lg:flex lg:items-center lg:gap-3">
+                  <NotificationLink pathname={pathname} navigate={navigate} />
+                  <div className="hidden min-w-0 border-l border-white/20 pl-3 xl:block">
+                    <p className="text-[13px] leading-tight text-white/75">{roleLabel(activeRoleOf(user))}</p>
+                    <p className="max-w-[11rem] truncate text-sm leading-tight font-semibold" title={user.displayName}>{user.displayName}</p>
+                  </div>
                 </div>
-                <Button variant="outline" className="border-white/30 bg-transparent text-white hover:bg-white/10" onClick={() => { void logout(); }}>Çıkış yap</Button>
+                <div className="flex items-center gap-1.5 lg:hidden">
+                  <NotificationLink pathname={pathname} navigate={navigate} compact />
+                </div>
+                <Button
+                  variant="outline-dark"
+                  size="sm"
+                  className="px-3"
+                  onClick={() => { void logout(); }}
+                >
+                  Çıkış yap
+                </Button>
               </>
             )}
+            <Button
+              variant="outline-dark"
+              size="sm"
+              className="px-3 lg:hidden"
+              aria-expanded={menuOpen}
+              aria-controls="mobile-nav-drawer"
+              onClick={() => setMenuOpen((open) => !open)}
+            >
+              {menuOpen ? "Kapat" : "Menü"}
+            </Button>
           </div>
         </div>
+
+        {menuOpen && (
+          <div id="mobile-nav-drawer" className="border-t border-white/15 bg-primary lg:hidden">
+            <div className="mx-auto max-w-6xl space-y-3 px-4 py-3 sm:px-8">
+              <nav aria-label="Mobil menü" className="grid grid-cols-2 gap-1.5">
+                {links.map((link) => {
+                  const current = link.path === "/" ? pathname === "/" : pathname === link.path || pathname.startsWith(link.path + "/");
+                  return (
+                    <a
+                      key={link.path}
+                      href={link.path}
+                      aria-current={current ? "page" : undefined}
+                      onClick={(event) => {
+                        followLink(event, link.path, navigate);
+                        setMenuOpen(false);
+                      }}
+                      className="inline-flex min-h-11 items-center rounded-lg px-3 text-sm font-semibold text-white/85 hover:bg-white/10 hover:text-white aria-[current=page]:bg-white/15 aria-[current=page]:text-white focus-visible:outline-accent"
+                    >
+                      {link.label}
+                    </a>
+                  );
+                })}
+              </nav>
+              {user !== null && (
+                <p className="border-t border-white/15 pt-3 text-[13px] text-white/80">
+                  <span className="font-semibold text-white">{user.displayName}</span> · {roleLabel(activeRoleOf(user))}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
       </header>
 
-      <main id="icerik" className="mx-auto w-full max-w-6xl px-4 py-8 sm:px-8 sm:py-12">
-        {logoutError && <p role="alert" className="mb-4 text-sm text-destructive">{logoutError}</p>}
+      <main id="icerik" className={fullBleed ? "w-full" : "mx-auto w-full max-w-6xl px-4 py-8 sm:px-8 sm:py-12"}>
+        {logoutError && (
+          <div className={fullBleed ? "mx-auto w-full max-w-6xl px-4 pt-4 sm:px-8" : "mb-4"}>
+            <p role="alert" className="rounded-lg border border-destructive-border bg-destructive-background px-4 py-3 text-sm font-medium text-destructive">{logoutError}</p>
+          </div>
+        )}
         {children}
-        {user?.isSynthetic === true && <p className="mt-5 text-sm text-muted-foreground">Demo hesabıyla giriş yaptınız.</p>}
+        {user?.isSynthetic === true && (
+          <p className={fullBleed ? "mx-auto w-full max-w-6xl px-4 pt-2 pb-8 text-[13px] text-muted-foreground sm:px-8" : "mt-5 text-[13px] text-muted-foreground"}>
+            Demo hesabıyla giriş yaptınız.
+          </p>
+        )}
       </main>
     </div>
   );
@@ -287,8 +367,9 @@ export function App() {
   if (user === null && match === null) return <LoginView onLogin={login} />;
 
   // Kullanıcı değişince sayfa durumu sıfırlanır; önceki hesabın verisi ekranda kalmaz.
+  const fullBleed = match?.route.fullBleed === true;
   return (
-    <Shell key={user?.id ?? "anonymous"} user={user} pathname={pathname} navigate={navigate} onLogout={logout}>
+    <Shell key={user?.id ?? "anonymous"} user={user} pathname={pathname} fullBleed={fullBleed} navigate={navigate} onLogout={logout}>
       {match !== null
         ? match.route.render({ user, csrfToken, params: match.params, navigate })
         : user !== null && (pathname === "/" || pathname === "/login")
