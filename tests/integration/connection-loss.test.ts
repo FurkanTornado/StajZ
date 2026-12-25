@@ -14,7 +14,7 @@ const repoRoot = fileURLToPath(new URL("../../", import.meta.url));
 if (!databaseUrl) console.warn("[NOT_RUN] API/worker connection-loss scenario requires TEST_DATABASE_URL.");
 const postgresSuite = describe.skipIf(!databaseUrl);
 
-type ManagedProcess = { child: ChildProcess; name: string; output: string };
+type ManagedProcess = { child: ChildProcess; name: string; output: string; exited: Promise<void> };
 
 function setCookieHeader(response: Response, name: string): string {
   const value = response.headers.getSetCookie().find((item) => item.startsWith(`${name}=`));
@@ -34,53 +34,55 @@ async function freePort(): Promise<number> {
   });
 }
 
-function start(name: string, executable: string, cwd: string, environment: NodeJS.ProcessEnv): ManagedProcess {
-  const child = spawn(executable, ["src/server.ts"], {
+function start(name: string, cwd: string, environment: NodeJS.ProcessEnv): ManagedProcess {
+  // `--import tsx` keeps the server in this one process, so signals and exit status are its own.
+  const child = spawn(process.execPath, ["--import", "tsx", "src/server.ts"], {
     cwd,
     env: environment,
     stdio: ["ignore", "pipe", "pipe"],
-    detached: process.platform !== "win32",
   });
-  const managed: ManagedProcess = { child, name, output: "" };
-  const append = (chunk: Buffer) => { managed.output = `${managed.output}${chunk.toString("utf8")}`.slice(-4_000); };
+  const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
+  const managed: ManagedProcess = { child, name, output: "", exited };
+  const append = (chunk: Buffer) => { managed.output = `${managed.output}${chunk.toString("utf8")}`.slice(-8_000); };
   child.stdout?.on("data", append);
   child.stderr?.on("data", append);
   return managed;
 }
 
-async function stop(managed: ManagedProcess): Promise<void> {
-  const child = managed.child;
-  if (child.exitCode !== null || child.signalCode !== null || child.pid === undefined) return;
-  const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
-  try {
-    if (process.platform === "win32") child.kill("SIGTERM");
-    else process.kill(-child.pid, "SIGTERM");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-  }
-  const finished = await Promise.race([exited.then(() => true), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5_000))]);
-  if (!finished) {
-    try {
-      if (process.platform === "win32") child.kill("SIGKILL");
-      else process.kill(-child.pid, "SIGKILL");
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-    }
-    await Promise.race([exited, new Promise<void>((resolve) => setTimeout(resolve, 2_000))]);
-  }
+function hasExited({ child }: ManagedProcess): boolean {
+  return child.exitCode !== null || child.signalCode !== null;
 }
 
-async function waitForApi(baseUrl: string, processes: readonly ManagedProcess[]): Promise<void> {
-  await expect.poll(async () => {
-    const exited = processes.find(({ child }) => child.exitCode !== null || child.signalCode !== null);
-    if (exited) throw new Error(`${exited.name} exited early: ${exited.output}`);
-    try {
-      const response = await fetch(`${baseUrl}/api/v1/auth/scenario-accounts`);
-      return response.status;
-    } catch {
-      return 0;
-    }
-  }, { timeout: 30_000, interval: 100 }).toBe(200);
+async function stop(managed: ManagedProcess): Promise<void> {
+  if (hasExited(managed)) return;
+  managed.child.kill("SIGTERM");
+  const force = setTimeout(() => managed.child.kill("SIGKILL"), 5_000);
+  await managed.exited;
+  clearTimeout(force);
+}
+
+async function assertRunning(processes: readonly ManagedProcess[], cause?: unknown): Promise<void> {
+  const dead = processes.find(hasExited);
+  if (!dead) return;
+  await dead.exited;
+  throw new Error(`${dead.name} exited early (code ${dead.child.exitCode}, signal ${dead.child.signalCode}): ${dead.output}`, { cause });
+}
+
+/** Polls until `probe` yields a value; a dead server process fails the wait at once instead of timing out. */
+async function waitUntil<T>(
+  what: string,
+  processes: readonly ManagedProcess[],
+  timeoutMs: number,
+  probe: () => Promise<T | undefined>,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    await assertRunning(processes);
+    const value = await probe();
+    if (value !== undefined) return value;
+    if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}.`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
 }
 
 function validDocument(marker: string): Buffer {
@@ -98,7 +100,7 @@ function validDocument(marker: string): Buffer {
 }
 
 postgresSuite("real API and worker connection-loss regression", () => {
-  it("survives repeated backend termination under concurrent routes and finishes one application flow once", async () => {
+  it("survives repeated backend termination under concurrent routes and finishes one application flow once", async ({ onTestFinished }) => {
     const database = createDatabase(databaseUrl!);
     const currentName = (await database.pool.query("SELECT current_database() AS name")).rows[0]?.name as string;
     expect(currentName).toMatch(/^stajz_test_/);
@@ -124,13 +126,51 @@ postgresSuite("real API and worker connection-loss regression", () => {
       SESSION_COOKIE_SECURE: "false",
       LOG_LEVEL: "silent",
     };
-    const processes = [
-      start("worker", join(repoRoot, "apps/worker/node_modules/.bin/tsx"), join(repoRoot, "apps/worker"), env),
-      start("API", join(repoRoot, "apps/api/node_modules/.bin/tsx"), join(repoRoot, "apps/api"), env),
-    ];
+    const processes: ManagedProcess[] = [];
     const control = createDatabase(databaseUrl!);
+    const heldLocks = new Set<() => void>();
+    const holdLock = async (table: string, mode: "ACCESS EXCLUSIVE" | "SHARE") => {
+      const client = await control.pool.connect();
+      // Closing the connection drops the lock whatever state its transaction is in.
+      const release = () => { if (heldLocks.delete(release)) client.release(true); };
+      heldLocks.add(release);
+      await client.query("BEGIN");
+      await client.query(`LOCK TABLE ${table} IN ${mode} MODE`);
+      return release;
+    };
+    const blockedBackend = (applicationName: string, queryFragment: string) =>
+      waitUntil(`${applicationName} to block on ${queryFragment}`, processes, 20_000, async () => {
+        const result = await control.pool.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
+          WHERE datname=current_database() AND application_name=$1 AND wait_event_type='Lock' AND state='active'
+          AND query LIKE $2 ORDER BY query_start LIMIT 1`, [applicationName, `%${queryFragment}%`]);
+        return result.rows[0]?.pid;
+      });
+    const terminate = async (pid: number) => {
+      expect((await control.pool.query("SELECT pg_terminate_backend($1) AS terminated", [pid])).rows[0]?.terminated).toBe(true);
+    };
+    // Runs on failure and timeout too; no step depends on the one before it succeeding.
+    onTestFinished(async () => {
+      for (const release of [...heldLocks]) release();
+      const stopped = await Promise.allSettled(processes.map(stop));
+      try {
+        await control.pool.end();
+      } finally {
+        await rm(storageDirectory, { recursive: true, force: true });
+      }
+      const failed = stopped.find((result) => result.status === "rejected");
+      if (failed) throw failed.reason;
+    });
+
     try {
-      await waitForApi(baseUrl, processes);
+      processes.push(start("worker", join(repoRoot, "apps/worker"), env));
+      processes.push(start("API", join(repoRoot, "apps/api"), env));
+      await waitUntil("API readiness", processes, 30_000, async () => {
+        try {
+          return (await fetch(`${baseUrl}/api/v1/auth/scenario-accounts`)).status === 200 ? true : undefined;
+        } catch {
+          return undefined;
+        }
+      });
       console.info("[AC-08-S1] API and worker processes ready for disconnect pressure.");
       const csrfResponse = await fetch(`${baseUrl}/api/v1/auth/csrf`);
       const csrfToken = ((await csrfResponse.json()) as { csrfToken: string }).csrfToken;
@@ -162,6 +202,9 @@ postgresSuite("real API and worker connection-loss regression", () => {
       expect(applications.map((response) => response.status)).toEqual([201, 201, 201]);
       const applicationIds = await Promise.all(applications.map(async (response) => (await response.json()).id as string));
 
+      // Held before the uploads so the first job cannot finish: the worker stops inside completeAnalysis,
+      // in a transaction on a connection it took with pool.connect().
+      const releaseWorkerLock = await holdLock("evidence_locations", "SHARE");
       const uploads = await Promise.all(applicationIds.map(async (applicationId, index) => {
         const form = new FormData();
         form.set("applicationDocumentType", "EK-1");
@@ -179,59 +222,31 @@ postgresSuite("real API and worker connection-loss regression", () => {
       const uploaded = await Promise.all(uploads.map((response) => response.json() as Promise<{ analysisJobId: string }>));
       console.info("[AC-08-S1] concurrent synthetic uploads enqueued before backend termination.");
 
-      const apiBlocker = await control.pool.connect();
-      await apiBlocker.query("BEGIN");
-      await apiBlocker.query("LOCK TABLE internship_applications IN ACCESS EXCLUSIVE MODE");
+      const releaseApiLock = await holdLock("internship_applications", "ACCESS EXCLUSIVE");
       const blockedApiRequest = fetch(`${baseUrl}/api/v1/applications/${applicationIds[0]}`, {
         headers: { cookie: sessionCookie }, signal: AbortSignal.timeout(10_000),
       });
-      const apiWait = await expect.poll(async () => {
-        const result = await control.pool.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
-          WHERE application_name='stajz_api' AND wait_event_type='Lock' AND state='active'
-          AND query LIKE '%internship_applications%' ORDER BY query_start LIMIT 1`);
-        return result.rows[0]?.pid;
-      }, { timeout: 10_000, interval: 25 }).toBeTypeOf("number");
-      void apiWait;
-      const apiPidResult = await control.pool.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
-        WHERE application_name='stajz_api' AND wait_event_type='Lock' AND state='active'
-        AND query LIKE '%internship_applications%' ORDER BY query_start LIMIT 1`);
-      const apiPid = apiPidResult.rows[0]?.pid;
-      expect(apiPid).toBeDefined();
-      expect((await control.pool.query("SELECT pg_terminate_backend($1) AS terminated", [apiPid])).rows[0]?.terminated).toBe(true);
-      await apiBlocker.query("ROLLBACK").catch(() => undefined);
-      apiBlocker.release();
+      // Awaited below; this only covers a failure before that line.
+      blockedApiRequest.catch(() => undefined);
+      await terminate(await blockedBackend("stajz_api", "internship_applications"));
+      releaseApiLock();
       const apiResponse = await blockedApiRequest;
       expect(apiResponse.status).toBe(500);
 
-      const workerBlocker = await control.pool.connect();
-      await workerBlocker.query("BEGIN");
-      await workerBlocker.query("LOCK TABLE analysis_runs IN SHARE MODE");
-      const workerPidResult = await expect.poll(async () => {
-        const result = await control.pool.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
-          WHERE application_name='stajz_worker' AND wait_event_type='Lock' AND state='active'
-          AND query LIKE '%analysis_runs%' ORDER BY query_start LIMIT 1`);
-        return result.rows[0]?.pid;
-      }, { timeout: 20_000, interval: 25 }).toBeTypeOf("number");
-      void workerPidResult;
-      const workerPid = (await control.pool.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
-        WHERE application_name='stajz_worker' AND wait_event_type='Lock' AND state='active'
-        AND query LIKE '%analysis_runs%' ORDER BY query_start LIMIT 1`)).rows[0]?.pid;
-      expect(workerPid).toBeDefined();
-      expect((await control.pool.query("SELECT pg_terminate_backend($1) AS terminated", [workerPid])).rows[0]?.terminated).toBe(true);
-      await workerBlocker.query("ROLLBACK");
-      workerBlocker.release();
+      await terminate(await blockedBackend("stajz_worker", "INSERT INTO evidence_locations"));
+      releaseWorkerLock();
 
       console.info("[AC-08-S1] terminated confirmed lock-waiting API and worker pool backends.");
 
       const healthy = await fetch(`${baseUrl}/api/v1/auth/scenario-accounts`);
       expect(healthy.status).toBe(200);
-      await expect.poll(async () => {
+      await waitUntil("all three analysis runs to complete", processes, 30_000, async () => {
         const result = await control.pool.query(
           "SELECT count(*)::int AS completed FROM analysis_runs WHERE background_job_id=ANY($1::text[]) AND status='completed'",
           [uploaded.map((entry) => entry.analysisJobId)],
         );
-        return result.rows[0]?.completed ?? 0;
-      }, { timeout: 30_000, interval: 100 }).toBe(3);
+        return result.rows[0]?.completed === 3 ? true : undefined;
+      });
 
       const submit = await fetch(`${baseUrl}/api/v1/applications/${applicationIds[0]}/submit`, {
         method: "POST",
@@ -239,10 +254,10 @@ postgresSuite("real API and worker connection-loss regression", () => {
         body: JSON.stringify({ expectedVersion: 1, acknowledgeAiWarnings: true }),
       });
       expect(submit.status).toBe(200);
-      await expect.poll(async () => {
+      await waitUntil("the application to reach commission review", processes, 30_000, async () => {
         const result = await control.pool.query("SELECT status FROM internship_applications WHERE id=$1", [applicationIds[0]]);
-        return result.rows[0]?.status;
-      }, { timeout: 30_000, interval: 100 }).toBe("KOMISYON_INCELEMESINDE");
+        return result.rows[0]?.status === "KOMISYON_INCELEMESINDE" ? true : undefined;
+      });
       console.info("[AC-08-S1] all document jobs and application status transitions recovered.");
 
       const counts = await control.pool.query(
@@ -302,10 +317,11 @@ postgresSuite("real API and worker connection-loss regression", () => {
       );
       expect(notifications.rows).toEqual([]);
       console.info("[AC-08-S1] idempotent review persisted one decision and no duplicate notification.");
-    } finally {
-      await control.pool.end();
-      for (const managed of [...processes].reverse()) await stop(managed);
-      await rm(storageDirectory, { recursive: true, force: true });
+    } catch (error) {
+      // A crash tends to surface first as a failed request; report the dead process and its output instead.
+      await Promise.race([...processes.map((managed) => managed.exited), new Promise((resolve) => setTimeout(resolve, 1_000))]);
+      await assertRunning(processes, error);
+      throw error;
     }
   }, 90_000);
 });

@@ -65,7 +65,7 @@ const app = buildApiApp({
 });
 
 const address = await app.listen({ host: "127.0.0.1", port: 0 });
-process.stdout.write(`READY ${address}\n`);
+process.stdout.write(`READY ${address} ${process.pid}\n`);
 
 process.once("SIGTERM", async () => {
   await app.close();

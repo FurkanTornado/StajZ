@@ -29,7 +29,9 @@ describe("worker provider mode", () => {
       isMock: true,
       providerId: "stajz-mock",
       modelId: "test-mock",
+      taskProfileVersion: "1",
     });
+    expect(createWorkerAiConfig({}, "2").configuredExecution.taskProfileVersion).toBe("2");
   });
 
   it("[GR-020] makes no external network requests in mock or disabled analysis mode", async () => {

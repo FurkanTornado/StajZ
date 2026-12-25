@@ -401,7 +401,7 @@ postgresSuite("G10-P02 real PostgreSQL: personal tools, ToolCallAudit, persisten
     }
   });
 
-  it("2. enforces persistent Idempotency-Key replay, body conflict, mid-stream abort resume, two API processes, and SIGKILL recovery", async () => {
+  it("2. enforces persistent Idempotency-Key replay, body conflict, mid-stream abort resume, two API processes, and SIGKILL recovery", async ({ onTestFinished }) => {
     if (databaseUrl === undefined) return;
     const database = createDatabase(databaseUrl);
     const { db, pool } = database;
@@ -433,10 +433,18 @@ postgresSuite("G10-P02 real PostgreSQL: personal tools, ToolCallAudit, persisten
 
     // Spawn a REAL second Node API process against the exact same PostgreSQL DB
     const workerScript = fileURLToPath(new URL("./test-worker-process.ts", import.meta.url));
-    const tsxBin = fileURLToPath(new URL("../../../node_modules/.bin/tsx", import.meta.url));
+    const apiDirectory = fileURLToPath(new URL("../../../", import.meta.url));
+    const killers: Array<() => Promise<void>> = [];
+    // Also runs when the test fails or times out, so no server process outlives it.
+    onTestFinished(async () => {
+      await Promise.all(killers.map((kill) => kill()));
+    });
 
     const spawnWorker = async (delayMs: number, lockTtlMs: number) => {
-      const child = spawn(tsxBin, [workerScript], {
+      // `--import tsx` runs the server in the spawned process itself. The `tsx` CLI is a launcher:
+      // SIGKILL would end it and leave the server alive.
+      const child = spawn(process.execPath, ["--import", "tsx", workerScript], {
+        cwd: apiDirectory,
         env: {
           ...process.env,
           TEST_DATABASE_URL: databaseUrl,
@@ -445,6 +453,12 @@ postgresSuite("G10-P02 real PostgreSQL: personal tools, ToolCallAudit, persisten
         },
         stdio: ["ignore", "pipe", "pipe"],
       });
+      const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
+      const kill = async () => {
+        child.kill("SIGKILL");
+        await closed;
+      };
+      killers.push(kill);
       const workerUrl = await new Promise<string>((resolve, reject) => {
         let stderr = "";
         const timer = setTimeout(() => reject(new Error(`Worker start timeout: ${stderr}`)), 10_000);
@@ -454,10 +468,11 @@ postgresSuite("G10-P02 real PostgreSQL: personal tools, ToolCallAudit, persisten
         });
         child.stdout.on("data", (chunk: Buffer) => {
           const text = chunk.toString("utf8");
-          const match = /READY\s+(http:\/\/[^\s]+)/.exec(text);
+          const match = /READY\s+(http:\/\/[^\s]+)\s+(\d+)/.exec(text);
           if (match?.[1] !== undefined) {
             clearTimeout(timer);
-            resolve(match[1]);
+            if (Number(match[2]) !== child.pid) reject(new Error("The worker server is not the spawned process."));
+            else resolve(match[1]);
           }
         });
         child.stderr.on("data", (chunk: Buffer) => {
@@ -468,7 +483,7 @@ postgresSuite("G10-P02 real PostgreSQL: personal tools, ToolCallAudit, persisten
           reject(new Error(`Worker exited early (${code}): ${stderr}`));
         });
       });
-      return { child, workerUrl };
+      return { child, workerUrl, kill };
     };
 
     try {
@@ -598,7 +613,7 @@ postgresSuite("G10-P02 real PostgreSQL: personal tools, ToolCallAudit, persisten
       expect(userCountAfterDropResume).toBe(userCountBeforeDrop + 1); // Only ONE user message!
 
       // 2d) Two separate API processes + SIGKILL crash recovery after lock expiry
-      const { child: worker1, workerUrl } = await spawnWorker(3_000, 350);
+      const { child: worker1, workerUrl, kill: killWorker1 } = await spawnWorker(3_000, 350);
       const crashKey = `crash-${randomUUID()}`;
       const userCountBeforeCrash = Number(
         (
@@ -650,7 +665,8 @@ postgresSuite("G10-P02 real PostgreSQL: personal tools, ToolCallAudit, persisten
       expect(((await crossProcConflict.json()) as { error: { code: string } }).error.code).toBe("CHAT_TURN_IN_PROGRESS");
 
       // SIGKILL Process 1 mid-turn so it leaves a stale in_progress lock in PostgreSQL!
-      worker1.kill("SIGKILL");
+      await killWorker1();
+      expect(worker1.signalCode).toBe("SIGKILL");
       await proc1Req;
 
       // Immediately after SIGKILL (before lock_expires_at), Process 2 still sees lock active -> 409
@@ -668,6 +684,9 @@ postgresSuite("G10-P02 real PostgreSQL: personal tools, ToolCallAudit, persisten
       });
       expect(beforeExpiryRes.status).toBe(409);
       expect(((await beforeExpiryRes.json()) as { error: { code: string } }).error.code).toBe("CHAT_TURN_IN_PROGRESS");
+
+      // Nothing serves Process 1's port any more.
+      await expect(fetch(`${workerUrl}/api/v1/auth/scenario-accounts`)).rejects.toThrow();
 
       // Wait for lock TTL (350ms) to expire, then resume with the EXACT SAME Idempotency-Key on Process 2!
       await new Promise((resolve) => setTimeout(resolve, 420));
