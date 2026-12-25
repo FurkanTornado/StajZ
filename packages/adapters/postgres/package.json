@@ -11,6 +11,7 @@
     "db:seed": "tsx src/seed-synthetic.ts"
   },
   "dependencies": {
+    "@stajz/adapter-ai": "workspace:*",
     "@stajz/adapter-documents": "workspace:*",
     "@stajz/ai-chat": "workspace:*",
     "@stajz/ai-core": "workspace:*",

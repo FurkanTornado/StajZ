@@ -1,4 +1,5 @@
 import type { ChatCompletionPort, TaskProfile } from "@stajz/ai-core";
+import type { AiExecution } from "@stajz/contracts";
 import { MockGroundedChatAdapter } from "./mock-provider.js";
 
 export type AppAiProviderMode = "disabled" | "mock";
@@ -61,6 +62,14 @@ export function readAppAiConfig(environment: NodeJS.ProcessEnv = process.env): A
     timeoutMs: positiveInt(environment, "AI_CHAT_TIMEOUT_MS", DEFAULT_TIMEOUT_MS, 300_000),
     maxRetries: nonNegativeInt(environment, "AI_CHAT_MAX_RETRIES", DEFAULT_MAX_RETRIES, 5),
   };
+}
+
+/** Execution label for document analysis; queued runs and the worker must report the same mode. */
+export function documentAnalysisExecution(config: AppAiConfig, profileVersion: string): AiExecution {
+  const profile = { taskProfileId: "document-analysis", taskProfileVersion: profileVersion };
+  return config.mode === "disabled"
+    ? { mode: "disabled", isMock: false, providerId: null, modelId: null, modelVersion: null, ...profile }
+    : { mode: "mock", isMock: true, providerId: "stajz-mock", modelId: config.modelId, modelVersion: "mock-1.0", ...profile };
 }
 
 export type AppChatProviderBundle = {

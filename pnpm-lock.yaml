@@ -173,6 +173,9 @@ importers:
 
   packages/adapters/postgres:
     dependencies:
+      '@stajz/adapter-ai':
+        specifier: workspace:*
+        version: link:../ai
       '@stajz/adapter-documents':
         specifier: workspace:*
         version: link:../documents

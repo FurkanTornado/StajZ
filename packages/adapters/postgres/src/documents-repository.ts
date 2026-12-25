@@ -1,17 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
+import { documentAnalysisExecution, readAppAiConfig } from "@stajz/adapter-ai";
 import type { AiExecution, DocumentType, Finding } from "@stajz/contracts";
 import type { DocumentRepository, DocumentTransaction, DocumentTypePolicy, DocumentVersionRecord } from "@stajz/documents";
 import { DocumentFailure } from "@stajz/documents";
 import type { DocumentStoragePort } from "@stajz/adapter-documents";
-import { readAppAiConfig } from "../../ai/src/config.js";
 
 type Row = Record<string, any>;
 function queuedAiExecution(): AiExecution {
-  const config = readAppAiConfig();
-  return config.mode === "disabled"
-    ? { mode: "disabled", isMock: false, providerId: null, modelId: null, modelVersion: null, taskProfileId: "document-analysis", taskProfileVersion: "1" }
-    : { mode: "mock", isMock: true, providerId: "stajz-mock", modelId: config.modelId, modelVersion: "mock-1.0", taskProfileId: "document-analysis", taskProfileVersion: "1" };
+  return documentAnalysisExecution(readAppAiConfig(), "1");
 }
 function mapVersion(row: Row): DocumentVersionRecord {
   return { id: row.version_id, documentId: row.document_id, applicationId: row.application_id, studentId: row.student_id,
