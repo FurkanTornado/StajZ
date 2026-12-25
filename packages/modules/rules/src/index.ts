@@ -190,7 +190,8 @@ function validPhone(value: string): boolean {
 
 function oneOrMoreValidPhones(value: string | undefined): boolean {
   if (blank(value) || value === undefined) return false;
-  return value.split(/[;,/\r\n]+/).some((candidate) => validPhone(candidate));
+  const candidates = value.split(/[;,/\r\n]+|\s+-\s+/).filter(Boolean);
+  return candidates.some((candidate) => validPhone(candidate));
 }
 
 function isYesNo(value: string | undefined): boolean {
@@ -576,8 +577,8 @@ function rule26(input: RuleInput, context: RuleContext): Finding {
   if (uncertainDependency !== undefined) {
     return result("EK1-26", input, context, "uncertain", "Bağımlı alanlardan biri güvenle okunamadı.", `Tam ${context.profile.requiredInternshipWorkdays} iş günü`, `${internshipStart ?? ""}/${internshipEnd ?? ""}/${saturdayWork ?? ""}`, pickLocation(input, [uncertainDependency, "internshipStart", "internshipEnd", "declaredInternshipDays"]));
   }
-  const start = parseDate(internshipStart);
-  const end = parseDate(internshipEnd);
+  const start = parseFormDate(internshipStart);
+  const end = parseFormDate(internshipEnd);
   const saturdayCounts = boolIsYes(saturdayWork, context.profile.allowLowercaseYesNo);
   if (start === undefined || end === undefined || start >= end || saturdayCounts === undefined) {
     const status = dependentInputStatus(context);
