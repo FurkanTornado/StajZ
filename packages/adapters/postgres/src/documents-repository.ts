@@ -4,8 +4,15 @@ import type { AiExecution, DocumentType, Finding } from "@stajz/contracts";
 import type { DocumentRepository, DocumentTransaction, DocumentTypePolicy, DocumentVersionRecord } from "@stajz/documents";
 import { DocumentFailure } from "@stajz/documents";
 import type { DocumentStoragePort } from "@stajz/adapter-documents";
+import { readAppAiConfig } from "../../ai/src/config.js";
 
 type Row = Record<string, any>;
+function queuedAiExecution(): AiExecution {
+  const config = readAppAiConfig();
+  return config.mode === "disabled"
+    ? { mode: "disabled", isMock: false, providerId: null, modelId: null, modelVersion: null, taskProfileId: "document-analysis", taskProfileVersion: "1" }
+    : { mode: "mock", isMock: true, providerId: "stajz-mock", modelId: config.modelId, modelVersion: "mock-1.0", taskProfileId: "document-analysis", taskProfileVersion: "1" };
+}
 function mapVersion(row: Row): DocumentVersionRecord {
   return { id: row.version_id, documentId: row.document_id, applicationId: row.application_id, studentId: row.student_id,
     departmentId: row.department_id, applicationDocumentType: row.application_document_type, documentType: row.document_type, versionNumber: row.version_number,
@@ -282,7 +289,7 @@ export class PostgresDocumentsTransaction implements DocumentTransaction {
     if (!version) throw new DocumentFailure(404,"NOT_FOUND","Kayıt bulunamadı.");
     const runNumber = Number(previous?.run_number ?? 0) + 1;
     const id = randomUUID();
-    const aiExecution: AiExecution = { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-document-analysis", modelVersion: "mock-g09-v1", taskProfileId: "mock-document-analysis", taskProfileVersion: "1" };
+    const aiExecution = queuedAiExecution();
     const triggerKind = reason === "model_profile_change" ? "model_profile_change" : "manual_retry";
     await this.client.query(`INSERT INTO analysis_runs(id,document_version_id,rule_set_version_id,policy_version_id,analysis_profile_version,run_number,trigger_kind,status,is_active,is_latest_for_version,ai_execution)
       VALUES($1,$2,$3,$4,1,$5,$6,'queued',true,false,$7::jsonb)`, [id,versionId,version.ruleSetVersionId,version.policyVersionId,runNumber,triggerKind,JSON.stringify(aiExecution)]);
@@ -329,7 +336,7 @@ export class PostgresDocumentsTransaction implements DocumentTransaction {
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'clean',true,$10)`, [versionId,documentId,versionNumber,storageId,input.sha256,input.type,input.mimeType,input.bytes.byteLength,input.filename,input.userId]);
     await this.client.query("UPDATE documents SET current_version_id=$2 WHERE id=$1", [documentId,versionId]);
     const analysisRunId = randomUUID();
-    const aiExecution: AiExecution = { mode: "mock", isMock: true, providerId: "mock", modelId: "mock-document-analysis", modelVersion: "mock-g09-v1", taskProfileId: "mock-document-analysis", taskProfileVersion: "1" };
+    const aiExecution = queuedAiExecution();
     await this.client.query(`UPDATE analysis_runs SET is_latest_for_version=false WHERE document_version_id=$1`, [versionId]);
     await this.client.query(`INSERT INTO analysis_runs(id,document_version_id,rule_set_version_id,policy_version_id,analysis_profile_version,run_number,trigger_kind,status,is_active,is_latest_for_version,ai_execution)
       VALUES($1,$2,$3,$4,1,1,'auto_upload','queued',true,false,$5::jsonb)`, [analysisRunId,versionId,app.ruleSetVersionId,app.policyVersionId,JSON.stringify(aiExecution)]);

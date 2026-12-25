@@ -19,7 +19,7 @@ export function createDatabase(connectionString: string, applicationName = "staj
     // pg-pool removes its idle error listener while a client is checked out.
     // Keep a client listener attached for the whole lifetime so a socket loss
     // rejects the active query instead of becoming an unhandled EventEmitter error.
-    // node-postgres marks failed clients non-queryable; pg-pool discards them on release.
+    // A 57P01 error can arrive before the socket closes, so pg-pool may still consider the client healthy.
     client.on("error", (error: NodeJS.ErrnoException) => {
       brokenClients.add(client);
       console.error(JSON.stringify({ event: "postgres_client_error", errorName: error.name || "Error", errorCode: error.code ?? "unknown" }));
