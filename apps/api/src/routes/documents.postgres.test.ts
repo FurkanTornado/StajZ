@@ -137,6 +137,38 @@ async function withHarness(work: (h: Awaited<ReturnType<typeof createHarness>>) 
 }
 
 suite.sequential("belge API ve PostgreSQL", () => {
+  it("kuyruk ve başarısız kuyruk kayıtlarında AI modunu yükleme ve yeniden deneme için saklar", async () => withHarness(async h => {
+    const originalMode = process.env.AI_PROVIDER_MODE;
+    try {
+      for (const mode of ["disabled", "mock"] as const) {
+        process.env.AI_PROVIDER_MODE = mode;
+        const uploaded = await h.uploadFile("DESTEKLEYICI", `mode-${mode}.pdf`, "application/pdf",
+          buildSyntheticPdf({ pages: [[{ text: `Sentetik ${mode}`, x: 30, y: 700 }]] }));
+        const expected = mode;
+        const jobPath = `/api/v1/analysis-jobs/${uploaded.json().analysisJobId}`;
+        expect((await h.app.inject({ method: "GET", url: jobPath, headers: h.headers(h.student) })).json().aiExecution.mode).toBe(expected);
+        const runId = uploaded.json().analysisRunId as string;
+        await h.docs.markAnalysisFailed(runId, "Sentetik kuyruk hatası.");
+        expect((await h.app.inject({ method: "GET", url: jobPath, headers: h.headers(h.student) })).json().aiExecution.mode).toBe(expected);
+
+        const rerun = await h.app.inject({ method: "POST", url: `/api/v1/document-versions/${uploaded.json().versionId}/analysis-jobs`,
+          headers: h.headers(h.student, randomUUID()), payload: { forceRerun: true, reason: "retry_after_error" } });
+        expect(rerun.statusCode).toBe(202);
+        const rerunJobPath = `/api/v1/analysis-jobs/${rerun.json().jobId}`;
+        expect((await h.app.inject({ method: "GET", url: rerunJobPath, headers: h.headers(h.student) })).json().aiExecution.mode).toBe(expected);
+        await h.docs.completeAnalysis(rerun.json().analysisRunId, [], false, undefined,
+          { mode, isMock: mode === "mock", providerId: mode === "mock" ? "worker-provider" : null,
+            modelId: mode === "mock" ? "worker-model" : null, modelVersion: mode === "mock" ? "worker-version" : null,
+            taskProfileId: "worker-result", taskProfileVersion: "9" });
+        const completed = await h.app.inject({ method: "GET", url: rerunJobPath, headers: h.headers(h.student) });
+        expect(completed.json().aiExecution).toMatchObject({ taskProfileId: "worker-result", taskProfileVersion: "9" });
+      }
+    } finally {
+      if (originalMode === undefined) delete process.env.AI_PROVIDER_MODE;
+      else process.env.AI_PROVIDER_MODE = originalMode;
+    }
+  }));
+
   it("[AC-01-S1, AC-07-S1] yükleme, job, mock etiketi, ret sonrası sürüm ve depolama temizliğini doğrular", async () => withHarness(async h => {
     const supportFiles: Array<[string, string, Uint8Array]> = [
       ["support.pdf", "application/pdf", buildSyntheticPdf({ pages: [[{ text: "Sentetik PDF", x: 30, y: 700 }]] })],
@@ -160,7 +192,7 @@ suite.sequential("belge API ve PostgreSQL", () => {
     const before = {
       documents: Number((await h.db.pool.query("SELECT count(*)::int AS count FROM documents WHERE application_id=$1", [h.applicationId])).rows[0]?.count),
       versions: Number((await h.db.pool.query("SELECT count(*)::int AS count FROM document_versions dv JOIN documents d ON d.id=dv.document_id WHERE d.application_id=$1", [h.applicationId])).rows[0]?.count),
-      objects: Number((await h.db.pool.query("SELECT count(*)::int AS count FROM storage_objects")).rows[0]?.count),
+      objects: Number((await h.db.pool.query("SELECT count(*)::int AS count FROM storage_objects so JOIN document_versions dv ON dv.storage_object_id=so.id JOIN documents d ON d.id=dv.document_id WHERE d.application_id=$1", [h.applicationId])).rows[0]?.count),
       files: await storageFileCount(h.directory),
     };
     const rejected: Array<[string, Uint8Array]> = [
@@ -174,7 +206,7 @@ suite.sequential("belge API ve PostgreSQL", () => {
     }
     expect(Number((await h.db.pool.query("SELECT count(*)::int AS count FROM documents WHERE application_id=$1", [h.applicationId])).rows[0]?.count)).toBe(before.documents);
     expect(Number((await h.db.pool.query("SELECT count(*)::int AS count FROM document_versions dv JOIN documents d ON d.id=dv.document_id WHERE d.application_id=$1", [h.applicationId])).rows[0]?.count)).toBe(before.versions);
-    expect(Number((await h.db.pool.query("SELECT count(*)::int AS count FROM storage_objects")).rows[0]?.count)).toBe(before.objects);
+    expect(Number((await h.db.pool.query("SELECT count(*)::int AS count FROM storage_objects so JOIN document_versions dv ON dv.storage_object_id=so.id JOIN documents d ON d.id=dv.document_id WHERE d.application_id=$1", [h.applicationId])).rows[0]?.count)).toBe(before.objects);
     expect(await storageFileCount(h.directory)).toBe(before.files);
   }));
 

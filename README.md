@@ -38,6 +38,8 @@ Open `http://127.0.0.1:5173`. Set `DEMO_SCENARIOS_ENABLED=true` for the local de
 
 `AI_PROVIDER_MODE` defaults to `disabled`. In that mode, deterministic document rules and the application workflow continue; AI-dependent analysis is recorded as `technical_error` for human review, and chatbot requests return a controlled unavailable response. Set `AI_PROVIDER_MODE=mock` to enable deterministic mock chat and document analysis for a demo. Mock results are labelled as mock and are not model measurements. No real model endpoint or cloud AI fallback is enabled.
 
+Queued document analysis records reflect the configured `AI_PROVIDER_MODE` immediately, including disabled mode while the job is waiting. Once analysis completes, the worker's execution record is retained.
+
 ## Checks
 
 ```sh

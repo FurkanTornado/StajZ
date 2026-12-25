@@ -23,6 +23,7 @@ export type ApiDependencies = {
   logStream?: NodeJS.WritableStream;
   now?: () => Date;
   routeModules?: readonly RouteModule[];
+  onRouteRegistered?: (route: { method: string | readonly string[]; url: string }) => void;
 };
 
 const loginBodySchema = Type.Object({
@@ -48,6 +49,7 @@ export function buildApiApp(dependencies: ApiDependencies) {
     ajv: { customOptions: { removeAdditional: false } },
     genReqId: () => randomUUID(),
   });
+  if (dependencies.onRouteRegistered) app.addHook("onRoute", dependencies.onRouteRegistered);
 
   void app.register(cookie);
   void app.register(multipart, { limits: { fileSize: 20 * 1024 * 1024, files: 1, fields: 10, parts: 12 } });

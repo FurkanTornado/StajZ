@@ -94,6 +94,10 @@ export async function createScenarioHarness() {
     },
     identityRepository,
     identityProvider: new ScenarioIdentityProvider(identityRepository),
+    onRouteRegistered: (route) => {
+      const methods = Array.isArray(route.method) ? route.method : [route.method];
+      for (const method of methods) registeredRoutes.push({ method, url: route.url });
+    },
     routeModules: [
       createInternshipRoutes(database, {
         read: (id) => documents.readiness(id),
@@ -109,10 +113,6 @@ export async function createScenarioHarness() {
         taskProfile: chatProvider.taskProfile,
       }),
     ],
-  });
-  app.addHook("onRoute", (route) => {
-    const methods = Array.isArray(route.method) ? route.method : [route.method];
-    for (const method of methods) registeredRoutes.push({ method, url: route.url });
   });
   await app.ready();
 

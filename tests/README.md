@@ -14,7 +14,7 @@ npx pnpm@10.25.0 build:web
 
 PostgreSQL, integration, and security tests require `TEST_DATABASE_URL` to point to a migrated database named with the `stajz_test_` prefix. Without that variable, PostgreSQL-dependent tests are explicitly skipped; the catalog and documentation checks still run. Use synthetic records only. Existing application-route tests live beside the route implementations under `apps/api/src/**/*.postgres.test.ts` and run with `test:postgres`.
 
-The catalog test checks that every active scenario points to a source test and that no acceptance scenario besides AC-10-S1 is left inactive. AC-06-S1 obtains the protected application, document, analysis-job, commission, chat, and notification routes from the running Fastify route registrations; a new ID-bearing route in those groups changes the expected route set and fails the test until covered.
+The catalog test checks that every active scenario points to a source test and that no acceptance scenario besides AC-10-S1 is left inactive. AC-06-S1 captures every route registered by the same six modules as `apps/api/src/server.ts`. Every registered parameterized route must be classified as ownership-controlled, role-authorized, or public knowledge, and the full tested ownership list must match its registrations. New parameterized routes fail until classified and covered.
 
 ## Browser suite
 
@@ -32,7 +32,9 @@ The browser suite uses real HTTP routes, the real worker, and local document sto
 ## Fixture and skip notes
 
 - `fixtures/synthetic/` points to the canonical synthetic fixtures in `packages/testkit/fixtures/`.
-- `packages/adapters/postgres/src/database.test.ts` includes a real `pg_terminate_backend` regression test when `TEST_DATABASE_URL` is set.
+- `packages/adapters/postgres/src/database.postgres.test.ts` includes the checked-out-client `pg_terminate_backend` regression test and runs with `test:postgres`.
+- `tests/integration/connection-loss.test.ts` confirms API and worker backends are actively waiting on test-controlled PostgreSQL locks before terminating them.
+- The knowledge API PostgreSQL test checks that draft and otherwise unpublished documents return 404 from both public parameterized routes.
 - `apps/worker/src/ai-config.test.ts` uses an in-process network guard to verify mock and disabled document analysis make no outbound request (GR-020).
 - The optional pgvector adapter test skips explicitly if the local PostgreSQL instance does not have `vector` installed.
 - AC-10-S1 remains `NOT_RUN`: no candidate real model, hardware profile, or benchmark run is available in this provider-free phase.

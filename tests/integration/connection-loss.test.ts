@@ -179,40 +179,49 @@ postgresSuite("real API and worker connection-loss regression", () => {
       const uploaded = await Promise.all(uploads.map((response) => response.json() as Promise<{ analysisJobId: string }>));
       console.info("[AC-08-S1] concurrent synthetic uploads enqueued before backend termination.");
 
-      const routeLoad = Promise.all(Array.from({ length: 12 }, async () => {
-        const response = await fetch(`${baseUrl}/api/v1/applications`, {
-          headers: { cookie: sessionCookie },
-          signal: AbortSignal.timeout(5_000),
-        });
-        if (response.status === 500) {
-          const payload = await response.json() as { error?: { message?: string } };
-          expect(payload.error?.message).toBe("İşlem tamamlanamadı.");
-        } else {
-          expect(response.status).toBe(200);
-        }
-        return response.status;
-      }));
-      const killedPids = new Set<number>();
-      const terminatedApps = new Set<string>();
-      for (const applicationName of ["stajz_api", "stajz_worker", "stajz_api", "stajz_worker"]) {
-        const candidate = await control.pool.query<{ pid: number }>(
-          `SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND application_name=$2
-           AND pid<>pg_backend_pid() AND pid<>ALL($1::int[]) ORDER BY CASE WHEN state='active' THEN 0 ELSE 1 END LIMIT 1`,
-          [[...killedPids], applicationName],
-        );
-        const pid = candidate.rows[0]?.pid;
-        if (pid === undefined) continue;
-        const terminated = await control.pool.query("SELECT pg_terminate_backend($1) AS terminated", [pid]);
-        if (terminated.rows[0]?.terminated === true) {
-          killedPids.add(pid);
-          terminatedApps.add(applicationName);
-        }
-      }
-      expect(killedPids.size).toBeGreaterThan(0);
-      expect(terminatedApps).toEqual(new Set(["stajz_api", "stajz_worker"]));
-      console.info(`[AC-08-S1] terminated ${killedPids.size} pool backends across API and worker.`);
-      await routeLoad;
-      console.info("[AC-08-S1] concurrent API routes returned after backend termination.");
+      const apiBlocker = await control.pool.connect();
+      await apiBlocker.query("BEGIN");
+      await apiBlocker.query("LOCK TABLE internship_applications IN ACCESS EXCLUSIVE MODE");
+      const blockedApiRequest = fetch(`${baseUrl}/api/v1/applications/${applicationIds[0]}`, {
+        headers: { cookie: sessionCookie }, signal: AbortSignal.timeout(10_000),
+      });
+      const apiWait = await expect.poll(async () => {
+        const result = await control.pool.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
+          WHERE application_name='stajz_api' AND wait_event_type='Lock' AND state='active'
+          AND query LIKE '%internship_applications%' ORDER BY query_start LIMIT 1`);
+        return result.rows[0]?.pid;
+      }, { timeout: 10_000, interval: 25 }).toBeTypeOf("number");
+      void apiWait;
+      const apiPidResult = await control.pool.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
+        WHERE application_name='stajz_api' AND wait_event_type='Lock' AND state='active'
+        AND query LIKE '%internship_applications%' ORDER BY query_start LIMIT 1`);
+      const apiPid = apiPidResult.rows[0]?.pid;
+      expect(apiPid).toBeDefined();
+      expect((await control.pool.query("SELECT pg_terminate_backend($1) AS terminated", [apiPid])).rows[0]?.terminated).toBe(true);
+      await apiBlocker.query("ROLLBACK").catch(() => undefined);
+      apiBlocker.release();
+      const apiResponse = await blockedApiRequest;
+      expect(apiResponse.status).toBe(500);
+
+      const workerBlocker = await control.pool.connect();
+      await workerBlocker.query("BEGIN");
+      await workerBlocker.query("LOCK TABLE analysis_runs IN SHARE MODE");
+      const workerPidResult = await expect.poll(async () => {
+        const result = await control.pool.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
+          WHERE application_name='stajz_worker' AND wait_event_type='Lock' AND state='active'
+          AND query LIKE '%analysis_runs%' ORDER BY query_start LIMIT 1`);
+        return result.rows[0]?.pid;
+      }, { timeout: 20_000, interval: 25 }).toBeTypeOf("number");
+      void workerPidResult;
+      const workerPid = (await control.pool.query<{ pid: number }>(`SELECT pid FROM pg_stat_activity
+        WHERE application_name='stajz_worker' AND wait_event_type='Lock' AND state='active'
+        AND query LIKE '%analysis_runs%' ORDER BY query_start LIMIT 1`)).rows[0]?.pid;
+      expect(workerPid).toBeDefined();
+      expect((await control.pool.query("SELECT pg_terminate_backend($1) AS terminated", [workerPid])).rows[0]?.terminated).toBe(true);
+      await workerBlocker.query("ROLLBACK");
+      workerBlocker.release();
+
+      console.info("[AC-08-S1] terminated confirmed lock-waiting API and worker pool backends.");
 
       const healthy = await fetch(`${baseUrl}/api/v1/auth/scenario-accounts`);
       expect(healthy.status).toBe(200);

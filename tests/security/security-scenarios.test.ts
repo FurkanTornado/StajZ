@@ -69,45 +69,39 @@ postgresSuite("security acceptance scenarios (real PostgreSQL and registered API
         notificationId,
       ];
 
-      const ownershipRoutePrefixes = [
-        "/api/v1/applications/:applicationId",
-        "/api/v1/documents/:documentId",
-        "/api/v1/document-versions/:versionId",
-        "/api/v1/analysis-jobs/:jobId",
-        "/api/v1/commission/applications/:applicationId",
-        "/api/v1/chat/threads/:threadId",
-        "/api/v1/chat/messages/:messageId",
-        "/api/v1/notifications/:notificationId",
-      ];
       const routeKey = (method: string, url: string) => `${method} ${url}`;
-      const registered = registeredRoutes
-        .filter((route) => route.method !== "HEAD" && ownershipRoutePrefixes.some((prefix) => route.url.startsWith(prefix)))
-        .map((route) => routeKey(route.method, route.url))
-        .sort();
-      const expectedRegistered = [
-        "GET /api/v1/applications/:applicationId",
-        "PATCH /api/v1/applications/:applicationId",
-        "POST /api/v1/applications/:applicationId/cancel",
-        "POST /api/v1/applications/:applicationId/documents",
-        "GET /api/v1/applications/:applicationId/documents",
-        "GET /api/v1/applications/:applicationId/events",
-        "GET /api/v1/applications/:applicationId/findings",
-        "POST /api/v1/applications/:applicationId/submit",
-        "POST /api/v1/chat/messages/:messageId/feedback",
-        "GET /api/v1/chat/threads/:threadId/messages",
-        "POST /api/v1/chat/threads/:threadId/messages",
-        "POST /api/v1/commission/applications/:applicationId/cancel",
-        "POST /api/v1/commission/applications/:applicationId/decision",
-        "GET /api/v1/commission/applications/:applicationId/decisions",
-        "POST /api/v1/commission/applications/:applicationId/request-revision",
-        "GET /api/v1/document-versions/:versionId/download",
-        "GET /api/v1/document-versions/:versionId/findings",
-        "POST /api/v1/document-versions/:versionId/analysis-jobs",
-        "GET /api/v1/document-versions/:versionId/preview-content",
-        "GET /api/v1/documents/:documentId/versions",
-        "GET /api/v1/analysis-jobs/:jobId",
-        "PATCH /api/v1/notifications/:notificationId/read",
+      const registeredParameterized = registeredRoutes
+        .filter((route) => route.method !== "HEAD" && route.url.includes(":"))
+        .map((route) => routeKey(route.method, route.url)).sort();
+      const ownershipKeys = [
+        "GET /api/v1/applications/:applicationId", "PATCH /api/v1/applications/:applicationId",
+        "POST /api/v1/applications/:applicationId/cancel", "POST /api/v1/applications/:applicationId/documents",
+        "GET /api/v1/applications/:applicationId/documents", "GET /api/v1/applications/:applicationId/events",
+        "GET /api/v1/applications/:applicationId/findings", "POST /api/v1/applications/:applicationId/submit",
+        "POST /api/v1/chat/messages/:messageId/feedback", "GET /api/v1/chat/threads/:threadId/messages",
+        "POST /api/v1/chat/threads/:threadId/messages", "POST /api/v1/commission/applications/:applicationId/cancel",
+        "POST /api/v1/commission/applications/:applicationId/decision", "GET /api/v1/commission/applications/:applicationId/decisions",
+        "POST /api/v1/commission/applications/:applicationId/request-revision", "GET /api/v1/document-versions/:versionId/download",
+        "GET /api/v1/document-versions/:versionId/findings", "POST /api/v1/document-versions/:versionId/analysis-jobs",
+        "GET /api/v1/document-versions/:versionId/preview-content", "GET /api/v1/documents/:documentId/versions",
+        "GET /api/v1/analysis-jobs/:jobId", "PATCH /api/v1/notifications/:notificationId/read",
       ].sort();
+      const adminKeys = [
+        "PATCH /api/v1/admin/users/:userId/roles", "PATCH /api/v1/admin/settings/:settingKey",
+        "PATCH /api/v1/admin/knowledge/documents/:knowledgeDocId/versions/:versionId",
+        "PUT /api/v1/admin/knowledge/calendar/:departmentId/:termId", "GET /api/v1/admin/knowledge/calendar/:departmentId/:termId",
+        "POST /api/v1/admin/rule-profiles/:ruleSetVersionId/activate", "PATCH /api/v1/knowledge/faq-corrections/:correctionId",
+        "POST /api/v1/knowledge/faq-corrections/feedback-queue/:feedbackId/resolve",
+      ].sort();
+      // Published knowledge is intentionally public for student and commission guidance.
+      const publicKeys = [
+        "GET /api/v1/knowledge/documents/:knowledgeDocId", "GET /api/v1/knowledge/documents/:knowledgeDocId/versions/:versionId/download",
+      ].sort();
+      const classified = [...ownershipKeys, ...adminKeys, ...publicKeys].sort();
+      expect(registeredParameterized).toEqual(classified);
+      const registered = registeredParameterized.filter((key) => ownershipKeys.includes(key))
+        .sort();
+      const expectedRegistered = ownershipKeys;
       expect(registered).toEqual(expectedRegistered);
 
       const noLeak = (response: { statusCode: number; body: string; headers: Record<string, unknown> }) => {
@@ -120,6 +114,25 @@ postgresSuite("security acceptance scenarios (real PostgreSQL and registered API
         }
       };
       const idempotent = (session: typeof studentA) => headers(session, randomUUID());
+      const restrictedCases: Array<{ method: string; path: string; body?: object }> = [
+        { method: "PATCH", path: `/admin/users/${studentB.userId}/roles`, body: { roles: ["student"], assignedDepartmentIds: [], expectedVersion: 1 } },
+        { method: "PATCH", path: "/admin/settings/knowledge.default_page_size", body: { valueJson: 50, expectedVersion: 1 } },
+        { method: "PATCH", path: `/admin/knowledge/documents/${randomUUID()}/versions/${randomUUID()}`, body: { status: "draft", expectedVersion: 1 } },
+        { method: "GET", path: `/admin/knowledge/calendar/${"00000000-0000-4000-8000-000000000611"}/${"00000000-0000-4000-8000-000000000701"}` },
+        { method: "PUT", path: `/admin/knowledge/calendar/${"00000000-0000-4000-8000-000000000611"}/${"00000000-0000-4000-8000-000000000701"}`, body: { items: [] } },
+        { method: "POST", path: `/admin/rule-profiles/${randomUUID()}/activate`, body: { expectedVersion: 1 } },
+        { method: "PATCH", path: `/knowledge/faq-corrections/${randomUUID()}`, body: { expectedVersion: 1, correctedAnswer: "sentetik" } },
+        { method: "POST", path: `/knowledge/faq-corrections/feedback-queue/${randomUUID()}/resolve`, body: { questionNormalized: "sentetik", correctedAnswer: "sentetik", piiScrubbed: true } },
+      ];
+      for (const route of restrictedCases) {
+        for (const actor of [undefined, studentA]) {
+          const response = await app.inject({ method: route.method, url: `/api/v1${route.path}`,
+            ...(actor ? { headers: route.method === "GET" ? { cookie: actor.cookie } : idempotent(actor) } : {}),
+            ...(route.body === undefined ? {} : { payload: route.body }) });
+          expect([401, 403]).toContain(response.statusCode);
+          for (const sensitive of sensitiveValues) expect(response.body).not.toContain(sensitive);
+        }
+      }
       const studentRoutes = [
         ["GET", `/applications/${applicationId}`],
         ["GET", `/applications/${applicationId}/events`],
