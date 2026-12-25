@@ -129,39 +129,43 @@ export function DocumentCheckPage({ csrfToken, params, navigate }: PageContext) 
   const uploadHref = `${applicationHref}?belge=${encodeURIComponent(documentId)}`;
 
   return (
-    <div className="space-y-4">
+    <div>
       {import.meta.env.DEV && client?.isMockClient === true && devScenarios.length > 0 && (
-        <section
-          aria-label="Geliştirme senaryo seçici"
-          className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-secondary p-3"
-        >
-          <span className="text-[13px] font-semibold text-foreground">Geliştirme örneği:</span>
-          {devScenarios.map((item) => {
-            const active = activeScenario === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                aria-pressed={active}
-                onClick={() => selectDevScenario(item.id)}
-                className={
-                  "min-h-11 cursor-pointer rounded-lg border px-3 py-1.5 text-[13px] font-semibold " +
-                  (active
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-background text-foreground hover:bg-muted")
-                }
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </section>
+        <div className="mx-auto max-w-6xl px-4 pt-3 sm:px-8">
+          <section
+            aria-label="Geliştirme senaryo seçici"
+            className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-secondary p-3"
+          >
+            <span className="text-[13px] font-semibold text-foreground">Geliştirme örneği:</span>
+            {devScenarios.map((item) => {
+              const active = activeScenario === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => selectDevScenario(item.id)}
+                  className={
+                    "min-h-11 cursor-pointer rounded-lg border px-3 py-1.5 text-[13px] font-semibold " +
+                    (active
+                      ? "border-primary bg-primary text-primary-foreground"
+                      : "border-border bg-background text-foreground hover:bg-muted")
+                  }
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </section>
+        </div>
       )}
 
       {client === null ? (
-        <p role="status" className="rounded-xl border border-border bg-secondary p-6 text-sm text-muted-foreground">
-          Belge ekranı hazırlanıyor…
-        </p>
+        <div className="mx-auto max-w-6xl px-4 py-8 sm:px-8">
+          <p role="status" className="rounded-xl border border-border bg-secondary p-6 text-sm text-muted-foreground">
+            Belge ekranı hazırlanıyor…
+          </p>
+        </div>
       ) : (
         <DocumentCheckErrorBoundary
           backHref={applicationHref}

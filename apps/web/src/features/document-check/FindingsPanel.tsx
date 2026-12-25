@@ -1,16 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  filterFindings,
   formatLocationLabel,
   getCoLocatedFindings,
   getFindingPresentation,
+  isAttentionFinding,
   sortFindingsForDisplay,
   statusFilterLabel,
+  type FindingFilter,
   type FindingsSummary,
 } from "./findings-model.js";
 import { getToneStyles } from "./styles.js";
 import type { DocumentFindingItem, ResultStatus } from "./types.js";
 
-const FILTER_OPTIONS: readonly (ResultStatus | "all")[] = [
+const FILTER_OPTIONS: readonly FindingFilter[] = [
+  "attention",
   "all",
   "issue",
   "uncertain",
@@ -26,6 +30,8 @@ export interface FindingsPanelProps {
   readonly reducedMotion: boolean;
   readonly focusFindingSignal: number;
   readonly actionHintLabel?: string;
+  readonly filter?: FindingFilter;
+  readonly onFilterChange?: (filter: FindingFilter) => void;
   readonly onSelectFinding: (findingId: string) => void;
   readonly onJumpToMarker: (finding: DocumentFindingItem) => void;
 }
@@ -37,26 +43,34 @@ export function FindingsPanel({
   reducedMotion,
   focusFindingSignal,
   actionHintLabel = "Ne yapılmalı?",
+  filter: controlledFilter,
+  onFilterChange,
   onSelectFinding,
   onJumpToMarker,
 }: FindingsPanelProps) {
-  const [filter, setFilter] = useState<ResultStatus | "all">("all");
+  const [internalFilter, setInternalFilter] = useState<FindingFilter>("attention");
+  const filter = controlledFilter ?? internalFilter;
+  const setFilter = (next: FindingFilter) => {
+    if (onFilterChange !== undefined) onFilterChange(next);
+    else setInternalFilter(next);
+  };
   const itemRefs = useRef(new Map<string, HTMLButtonElement | null>());
 
   const sortedFindings = useMemo(() => sortFindingsForDisplay(findings), [findings]);
   const visibleFindings = useMemo(
-    () => (filter === "all" ? sortedFindings : sortedFindings.filter((item) => item.status === filter)),
+    () => filterFindings(sortedFindings, filter),
     [sortedFindings, filter],
   );
 
-  // Seçili bulgu aktif filtrenin dışında kalırsa filtreyi "Tümü"ne çek.
+  // Yalnız programatik geçişlerde (dışarıdan seçili bulgu filtre dışındaysa) uyarlama yapma;
+  // kullanıcı süzgeç seçince listeyi ve belgedeki işaretleri seçili süzgeçte tut.
   useEffect(() => {
-    if (selectedFindingId === null || filter === "all") return;
+    if (focusFindingSignal === 0 || selectedFindingId === null) return;
     const stillVisible = visibleFindings.some((item) => item.findingId === selectedFindingId);
     if (!stillVisible) {
       setFilter("all");
     }
-  }, [selectedFindingId, filter, visibleFindings]);
+  }, [focusFindingSignal, selectedFindingId, visibleFindings]);
 
   useEffect(() => {
     if (selectedFindingId === null) return;
@@ -80,16 +94,22 @@ export function FindingsPanel({
   }, [focusFindingSignal, selectedFindingId, reducedMotion]);
 
   const coLocated = useMemo(
-    () => getCoLocatedFindings(sortedFindings, selectedFindingId),
-    [sortedFindings, selectedFindingId],
+    () => getCoLocatedFindings(visibleFindings, selectedFindingId),
+    [visibleFindings, selectedFindingId],
   );
 
-  const presentStatuses = useMemo(() => {
-    const set = new Set<ResultStatus>();
+  const countsByFilter = useMemo(() => {
+    const counts = new Map<FindingFilter, number>();
+    counts.set("all", findings.length);
+    counts.set("attention", findings.filter(isAttentionFinding).length);
+    const statusMap = new Map<ResultStatus, number>();
     for (const item of findings) {
-      set.add(item.status);
+      statusMap.set(item.status, (statusMap.get(item.status) ?? 0) + 1);
     }
-    return set;
+    for (const [status, count] of statusMap.entries()) {
+      counts.set(status, count);
+    }
+    return counts;
   }, [findings]);
 
   return (
@@ -105,8 +125,12 @@ export function FindingsPanel({
 
       {findings.length > 0 && (
         <div role="group" aria-label="Duruma göre filtrele" className="flex flex-wrap gap-1.5">
-          {FILTER_OPTIONS.filter((option) => option === "all" || presentStatuses.has(option)).map((option) => {
+          {FILTER_OPTIONS.filter((option) => {
+            if (option === "attention" || option === "all") return true;
+            return (countsByFilter.get(option) ?? 0) > 0;
+          }).map((option) => {
             const active = filter === option;
+            const count = countsByFilter.get(option) ?? 0;
             return (
               <button
                 key={option}
@@ -120,7 +144,7 @@ export function FindingsPanel({
                     : "border-border bg-secondary text-foreground hover:bg-muted")
                 }
               >
-                {statusFilterLabel(option)}
+                {statusFilterLabel(option)} ({count})
               </button>
             );
           })}
@@ -169,6 +193,31 @@ export function FindingsPanel({
           <p className="mt-1 text-muted-foreground">
             Belge içeriğini soldaki alandan inceleyebilirsiniz.
           </p>
+        </div>
+      ) : visibleFindings.length === 0 ? (
+        <div
+          role="status"
+          className="space-y-3 rounded-xl border border-border bg-secondary p-5 text-sm leading-6 text-foreground"
+        >
+          <p className="font-semibold">
+            {filter === "attention"
+              ? "İlgi gerektiren bulgu yok."
+              : "Bu süzgeçte gösterilecek bulgu yok."}
+          </p>
+          {filter === "attention" && summary.passCount > 0 && (
+            <>
+              <p className="text-muted-foreground">
+                {summary.passCount} geçerli kontrol var; belgede görmek için “Geçerli” süzgecini seçebilirsiniz.
+              </p>
+              <button
+                type="button"
+                onClick={() => setFilter("pass")}
+                className="inline-flex min-h-11 cursor-pointer items-center rounded-lg border border-border bg-background px-4 text-sm font-semibold text-foreground hover:bg-muted"
+              >
+                Geçerli alanları göster
+              </button>
+            </>
+          )}
         </div>
       ) : (
         <ul className="space-y-2.5" aria-label="Belge bulguları">

@@ -17,11 +17,22 @@ import {
 } from "./client.js";
 import { DocxPreviewView } from "./DocxPreviewView.js";
 import {
+  aggregateDocumentFindings,
+  countReviewBreakdown,
+  filterFindings,
+  formatDocumentTypeLabel,
+  formatFindingsCountLabel,
   formatLocationLabel,
+  formatReviewBreakdownText,
+  getAttentionCount,
   getCoLocatedFindings,
   getFindingPresentation,
   getLocationKey,
   groupFindingsByLocation,
+  isAttentionFinding,
+  loadFindingsByDocument,
+  pickLeadAttentionFinding,
+  sortDocumentsByAttention,
   statusFilterLabel,
   summarizeFindings,
 } from "./findings-model.js";
@@ -269,10 +280,25 @@ describe("document-check findings model (all 5 locations and all 5 statuses)", (
       blocksSubmission: false,
     });
 
+    expect(statusFilterLabel("attention")).toBe("Öne çıkanlar");
     expect(statusFilterLabel("pass")).toBe("Geçerli");
     expect(statusFilterLabel("issue")).toBe("Hatalı");
     expect(statusFilterLabel("uncertain")).toBe("Belirsiz");
     expect(statusFilterLabel("technical_error")).toBe("Teknik hata");
+
+    expect(isAttentionFinding(allFiveFindings[0]!)).toBe(true);
+    expect(isAttentionFinding(allFiveFindings[1]!)).toBe(true);
+    expect(isAttentionFinding(allFiveFindings[2]!)).toBe(false);
+    expect(isAttentionFinding(allFiveFindings[3]!)).toBe(false);
+    expect(isAttentionFinding(allFiveFindings[4]!)).toBe(true);
+    expect(filterFindings(allFiveFindings, "attention").map((f) => f.findingId)).toEqual([
+      "f1-issue-page",
+      "f2-uncertain-same-page",
+      "f5-tech-xlsx",
+    ]);
+    expect(filterFindings(allFiveFindings, "pass").map((f) => f.findingId)).toEqual([
+      "f3-pass-docx-p",
+    ]);
 
     const summary = summarizeFindings(allFiveFindings);
     expect(summary).toEqual({
@@ -1015,5 +1041,118 @@ describe("HTTP contract client, error differentiation, and response validation",
     const clientSource = await readFile(new URL("./client.ts", dir), "utf8");
     expect(clientSource).not.toMatch(/^\s*import\s+.*from\s+["']\.\/mock-client/m);
     expect(clientSource).not.toMatch(/^\s*import\s+.*from\s+["']\.\/mock-fixtures/m);
+  });
+
+  it("counts non-blocking deterministic issues, uncertain AI, blocking, technical error, and pass findings consistently", async () => {
+    const baseFinding = {
+      ruleSetVersionId: "rs-1",
+      requiresHumanReview: true,
+      recommendedAction: "Kontrol et.",
+      location: { kind: "document" as const },
+    };
+    const mixed: DocumentFindingItem[] = [
+      {
+        ...baseFinding,
+        findingId: "0001-uncertain-ai",
+        ruleId: "AI-01",
+        status: "uncertain",
+        sourceType: "ai",
+        blocksSubmission: false,
+        summary: "Belirsiz AI bulgusu",
+      },
+      {
+        ...baseFinding,
+        findingId: "0002-nonblocking-rule",
+        ruleId: "EK1-07",
+        status: "issue",
+        sourceType: "deterministic_rule",
+        blocksSubmission: false,
+        summary: "Firma telefonu biçimi hatalı",
+      },
+      {
+        ...baseFinding,
+        findingId: "0003-blocking",
+        ruleId: "EK1-02",
+        status: "issue",
+        sourceType: "deterministic_rule",
+        blocksSubmission: true,
+        summary: "İmza alanı eksik",
+      },
+      {
+        ...baseFinding,
+        findingId: "0004-tech",
+        ruleId: "SYS-01",
+        status: "technical_error",
+        sourceType: "system",
+        blocksSubmission: false,
+        summary: "OCR servisi yanıt vermedi",
+      },
+      {
+        ...baseFinding,
+        findingId: "0005-pass",
+        ruleId: "EK1-01",
+        status: "pass",
+        sourceType: "deterministic_rule",
+        blocksSubmission: false,
+        summary: "Öğrenci numarası geçerli",
+      },
+    ];
+
+    const summary = summarizeFindings(mixed);
+    expect(summary).toEqual({
+      totalCount: 5,
+      blockingCount: 1,
+      reviewCount: 2,
+      passCount: 1,
+      notApplicableCount: 0,
+      technicalErrorCount: 1,
+      hasMockAi: false,
+    });
+    expect(getAttentionCount(summary)).toBe(4);
+    expect(formatFindingsCountLabel(summary)).toBe("1 eksik, 2 uyarı, 1 teknik hata");
+    expect(countReviewBreakdown(mixed)).toEqual({ nonBlockingIssueCount: 1, uncertainCount: 1 });
+    expect(formatReviewBreakdownText(1, 1)).toBe("1 hatalı alan, 1 belirsiz");
+
+    // Blocking leads first; without blocking, deterministic non-blocking issue beats uncertain AI
+    expect(pickLeadAttentionFinding(mixed)?.findingId).toBe("0003-blocking");
+    const withoutBlocking = mixed.filter((f) => !f.blocksSubmission);
+    expect(pickLeadAttentionFinding(withoutBlocking)?.findingId).toBe("0002-nonblocking-rule");
+    expect(formatFindingsCountLabel(summarizeFindings(withoutBlocking))).toBe("2 uyarı, 1 teknik hata");
+
+    // Document type labels preserve unknown codes
+    expect(formatDocumentTypeLabel("EK-1")).toBe("EK-1");
+    expect(formatDocumentTypeLabel("DESTEKLEYICI")).toBe("Destekleyici belge");
+    expect(formatDocumentTypeLabel("CUSTOM_FORM")).toBe("CUSTOM_FORM");
+
+    // Loading helper keeps errors explicit (never clean "Eksik yok") and orders attention docs first
+    const docs = [
+      { documentId: "clean", currentVersionId: "v-clean" },
+      { documentId: "err", currentVersionId: "v-err" },
+      { documentId: "warn", currentVersionId: "v-warn" },
+      { documentId: "block", currentVersionId: "v-block" },
+    ];
+    const states = await loadFindingsByDocument(docs, async (versionId) => {
+      if (versionId === "v-err") throw new Error("network");
+      if (versionId === "v-warn") return { items: [mixed[0]!, mixed[1]!] };
+      if (versionId === "v-block") return { items: [mixed[2]!] };
+      return { items: [mixed[4]!] };
+    });
+
+    expect(states.get("err")?.status).toBe("error");
+    expect(states.get("err")?.summary).toBeNull();
+    expect(sortDocumentsByAttention(docs, states).map((d) => d.documentId)).toEqual([
+      "block",
+      "warn",
+      "err",
+      "clean",
+    ]);
+
+    const agg = aggregateDocumentFindings(docs, states);
+    expect(agg.blockingCount).toBe(1);
+    expect(agg.reviewCount).toBe(2);
+    expect(agg.nonBlockingIssueCount).toBe(1);
+    expect(agg.uncertainCount).toBe(1);
+    expect(agg.hasError).toBe(true);
+    expect(agg.firstBlockingDocumentId).toBe("block");
   });
 });
