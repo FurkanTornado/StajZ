@@ -139,7 +139,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("komisyon ve bildirimler Postgre
         WHERE e.application_id=$1 AND e.transition_id='T05' AND r.role='commission'`,[id]);
       expect(t05.rows.length).toBeGreaterThan(0);
       for (const row of t05.rows) {
-        expect(row.body).toContain("AI uyarısı: 1");
+        expect(row.body).toContain("Uyarı: 1");
         expect(row.body).toContain("Belirsiz: 1");
         expect(row.body).toContain("Teknik hata: 1");
         expect(row.body).toContain("Sentetik ");

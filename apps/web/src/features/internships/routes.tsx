@@ -513,7 +513,7 @@ function nextStepsFor(
       return [
         { title: "Zorunlu belgeleri yükle", detail: "Başvuru ayrıntısından EK-1 dosyanı ekle." },
         { title: "Ön kontrolü bekle", detail: "Kesin eksik varsa belgenin üzerinde işaretlenir." },
-        { title: "Komisyona gönder", detail: "AI uyarısı gönderimi durdurmaz." },
+        { title: "Komisyona gönder", detail: "Uyarı gönderimi durdurmaz." },
       ];
     }
     if (canSubmit) {
@@ -766,7 +766,7 @@ function Home({ navigate, user }: PageContext) {
                             <span className="font-semibold text-destructive">{a.blockingIssuesCount} kesin eksik</span>
                           )}
                           {a.aiWarningsCount > 0 && (
-                            <span className="font-semibold text-warning">{a.aiWarningsCount} AI uyarısı</span>
+                            <span className="font-semibold text-warning">{a.aiWarningsCount} uyarı</span>
                           )}
                         </div>
                       </div>

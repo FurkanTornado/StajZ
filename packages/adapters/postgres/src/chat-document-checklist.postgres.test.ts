@@ -54,6 +54,7 @@ describe.skipIf(!url)("chat belge kontrolü PostgreSQL", () => {
       const v1 = await version(1);
       const first = await run(v1,1,"completed");
       await finding(first,v1,"issue","deterministic_rule",true);
+      await finding(first,v1,"issue","deterministic_rule",false);
       await finding(first,v1,"issue","ai",false);
       await finding(first,v1,"uncertain","ai",false);
       const ek = async () => {
@@ -61,7 +62,7 @@ describe.skipIf(!url)("chat belge kontrolü PostgreSQL", () => {
         if (result.status !== "available") throw new Error(result.status);
         return result.items.find(item => item.documentType === "EK-1")!;
       };
-      expect(await ek()).toMatchObject({ uploaded: true, currentVersionNumber: 1, analysisStatus: "completed", blockingIssuesCount: 1, aiWarningsCount: 1, uncertainCount: 1 });
+      expect(await ek()).toMatchObject({ uploaded: true, currentVersionNumber: 1, analysisStatus: "completed", blockingIssuesCount: 1, aiWarningsCount: 2, uncertainCount: 1 });
       await run(v1,2,"queued");
       expect(await ek()).toMatchObject({ analysisStatus: "queued", blockingIssuesCount: 1 });
       await pool.query("UPDATE analysis_runs SET status='failed',is_active=false,is_latest_for_version=false WHERE document_version_id=$1 AND run_number=2", [v1]);

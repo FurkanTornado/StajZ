@@ -100,7 +100,7 @@ export class PostgresDocumentsRepository implements DocumentRepository {
       ) doc_summary ON true
       LEFT JOIN LATERAL (
         SELECT count(*) FILTER (WHERE f.blocks_submission AND f.status='issue') AS blocking_count,
-          count(*) FILTER (WHERE f.ai_execution IS NOT NULL AND f.status='issue') AS ai_count,
+          count(*) FILTER (WHERE f.status='issue' AND NOT f.blocks_submission) AS ai_count,
           count(*) FILTER (WHERE f.status='uncertain') AS uncertain_count,
           count(*) FILTER (WHERE f.status='technical_error' AND ar.status<>'failed')
             + count(DISTINCT dv.id) FILTER (WHERE ar.status IN ('failed','cancelled')) AS technical_count
