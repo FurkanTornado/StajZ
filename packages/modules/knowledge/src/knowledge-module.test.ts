@@ -1,5 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
+import type { RuleProfile } from "@stajz/contracts";
 import type { ActorContext } from "@stajz/identity";
 import {
   AdminUserService,
@@ -99,6 +100,34 @@ function makePorts(overrides: Partial<KnowledgeModulePorts> = {}): KnowledgeModu
 }
 
 describe("knowledge module isolation and domain rules", () => {
+  it("accepts the EK-1 calendar and student-profile parameters in a draft rule set", async () => {
+    const createDraftRuleProfile = vi.fn(async () => ({} as RuleProfile));
+    const ports = makePorts({ ruleProfiles: {
+      listRuleProfiles: vi.fn(async () => []),
+      findRuleProfileById: vi.fn(async () => null),
+      createDraftRuleProfile,
+      activateRuleProfile: vi.fn(async () => { throw new Error("unexpected"); }),
+    } });
+    const service = new RuleProfileService(ports);
+    const calendarRules = [
+      { parameterKey: "EK1-01:student_number_first_year", value: "2015", unit: "year" },
+      { parameterKey: "EK1-01:student_number_code", value: "13709", unit: "code" },
+      { parameterKey: "EK1-26:calendar:2026", value: "{\"start\":\"2026-07-15\"}", unit: "calendar_json" },
+    ];
+
+    await service.createDraftRuleProfile({ actor: adminActor, requestId: "calendar-rules", now: new Date("2026-12-26T00:00:00.000Z") }, {
+      policyVersionId: POLICY_1,
+      departmentId: DEPT_A,
+      termId: TERM_1,
+      internshipType: "zorunlu_yaz",
+      acceptedDocumentTypes: ["pdf"],
+      calendarRules,
+      sourceRef: "EK-1 calendar test",
+    });
+
+    expect(createDraftRuleProfile).toHaveBeenCalledWith(expect.objectContaining({ calendarRules }));
+  });
+
   it("requires student profile fields and passes them through atomic account creation", async () => {
     const createdUser = {
       id: "00000000-0000-4000-8000-000000000999", accountHandle: "student-new", displayName: "Öğrenci Yeni",

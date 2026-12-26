@@ -45,6 +45,8 @@ export interface InternshipWindow {
 
 export interface RuleCalendar {
   readonly internshipWindows: readonly InternshipWindow[];
+  readonly halfDayHolidays?: readonly string[];
+  readonly isComplete?: boolean;
 }
 
 export interface RuleContext {
@@ -191,7 +193,7 @@ function validPhone(value: string): boolean {
 function oneOrMoreValidPhones(value: string | undefined): boolean {
   if (blank(value) || value === undefined) return false;
   const candidates = value.split(/[;,/\r\n]+|\s+-\s+/).filter(Boolean);
-  return candidates.some((candidate) => validPhone(candidate));
+  return validPhone(value) || candidates.some((candidate) => validPhone(candidate));
 }
 
 function isYesNo(value: string | undefined): boolean {
@@ -572,6 +574,9 @@ function dependentInputStatus(context: RuleContext): "uncertain" | "not_applicab
 
 function rule26(input: RuleInput, context: RuleContext): Finding {
   const { internshipStart, internshipEnd, saturdayWork, declaredInternshipDays } = input.values;
+  if (context.calendar.isComplete === false) {
+    return result("EK1-26", input, context, "uncertain", "Kural setindeki takvim kaydı eksik veya bozuk.", "Geçerli ve eksiksiz kural seti takvimi", `${internshipStart ?? ""}–${internshipEnd ?? ""}`, pickLocation(input, ["internshipStart", "internshipEnd", "declaredInternshipDays"]));
+  }
   const dependencyFields = ["internshipStart", "internshipEnd", "saturdayWork"] as const;
   const uncertainDependency = dependencyFields.find((field) => isUncertain(input, field));
   if (uncertainDependency !== undefined) {
@@ -613,14 +618,23 @@ function rule26(input: RuleInput, context: RuleContext): Finding {
   }
 
   const holidays = new Set(context.holidays.map(parseDate).filter((day): day is number => day !== undefined));
+  const halfDayHolidays = new Set((context.calendar.halfDayHolidays ?? []).map(parseDate).filter((day): day is number => day !== undefined));
   let workdays = 0;
+  let halfDays = 0;
   for (let day = start; day <= end; day += 1) {
     const weekday = new Date(day * 86_400_000).getUTCDay();
     if (weekday === 0 || weekday === 6 && !saturdayCounts || holidays.has(day)) continue;
-    workdays += 1;
+    if (halfDayHolidays.has(day)) halfDays += 1;
+    else workdays += 1;
   }
-  const valid = workdays === context.profile.requiredInternshipWorkdays;
-  return result("EK1-26", input, context, valid ? "pass" : "issue", valid ? "Staj gün sayısı ve takvim aralığı uygun." : "Staj iş günü sayısı profil değerine eşit değil.", `${context.profile.requiredInternshipWorkdays} iş günü`, `${workdays} iş günü`, rangeLoc);
+  const withHalfDays = workdays + halfDays;
+  const withoutHalfDays = workdays;
+  const validWithHalfDays = withHalfDays === context.profile.requiredInternshipWorkdays;
+  const validWithoutHalfDays = withoutHalfDays === context.profile.requiredInternshipWorkdays;
+  if (validWithHalfDays !== validWithoutHalfDays) {
+    return result("EK1-26", input, context, "uncertain", "Sonuç 28 Ekim yarım gününün hesabına bağlı; AK-03 kararı bekleniyor.", `${context.profile.requiredInternshipWorkdays} iş günü`, `${withoutHalfDays}–${withHalfDays} iş günü`, rangeLoc);
+  }
+  return result("EK1-26", input, context, validWithHalfDays ? "pass" : "issue", validWithHalfDays ? "Staj gün sayısı ve takvim aralığı uygun." : "Staj iş günü sayısı profil değerine eşit değil.", `${context.profile.requiredInternshipWorkdays} iş günü`, `${withHalfDays} iş günü`, rangeLoc);
 }
 
 export const rules: Readonly<Record<KRuleId, RuleFunction>> = {

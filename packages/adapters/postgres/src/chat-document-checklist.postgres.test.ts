@@ -9,7 +9,7 @@ const other = "00000000-0000-4000-8000-000000000623";
 const department = "00000000-0000-4000-8000-000000000611";
 const term = "00000000-0000-4000-8000-000000000701";
 const policy = "00000000-0000-4000-8000-000000000721";
-const rules = "00000000-0000-4000-8000-000000000731";
+const rules = "00000000-0000-4000-8000-000000000733";
 
 describe.skipIf(!url)("chat belge kontrolü PostgreSQL", () => {
   it("sahiplik, kapsam, güncel sürüm ve son terminal bulguları uygular", async () => {

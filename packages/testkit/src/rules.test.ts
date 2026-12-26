@@ -140,6 +140,11 @@ describe("second rule correction regressions and source examples", () => {
     expect(evaluateRule("EK1-26", { values: { ...baseValues, internshipStart: "03.08.2026", internshipEnd: "28.08.2026", declaredInternshipDays: "Yaz stajı, 20 gün" } }, context).status).toBe("pass");
     expect(evaluateRule("EK1-26", { values: { ...baseValues, internshipStart: "20.07.2026", internshipEnd: "21.08.2026", declaredInternshipDays: "Yaz stajı, 20 gün" } }, context).status).toBe("issue");
   });
+  it("keeps spaced phone separators distinct from hyphens inside a phone number", () => {
+    for (const companyPhone of ["0216 234 34 10 - 0216 234 34 11", "0216-234-34-10", "0216 234 34 - 10"]) {
+      expect(evaluateRule("EK1-07", { values: { ...baseValues, companyPhone } }, context).status).toBe("pass");
+    }
+  });
 });
 
 describe("three review regressions", () => {

@@ -9,7 +9,7 @@ const student = "00000000-0000-4000-8000-000000000621";
 const department = "00000000-0000-4000-8000-000000000611";
 const term = "00000000-0000-4000-8000-000000000701";
 const policy = "00000000-0000-4000-8000-000000000721";
-const rules = "00000000-0000-4000-8000-000000000731";
+const rules = "00000000-0000-4000-8000-000000000733";
 
 async function createSubmittedAppWithoutAnalysis(pool: ReturnType<typeof createDatabase>["pool"]) {
   const applicationId = randomUUID();
