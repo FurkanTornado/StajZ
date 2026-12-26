@@ -200,7 +200,7 @@ function CommissionHome({ navigate, user }: PageContext) {
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               {([
                 { label: "Karar bekliyor", value: `${prefix}${waitingCount}`, href: "/komisyon?status=KOMISYON_INCELEMESINDE", accent: waitingCount > 0 ? "text-warning" : "text-foreground" },
-                { label: "AI uyarılı", value: `${prefix}${aiCount}`, href: "/komisyon?hasAiWarning=true", accent: aiCount > 0 ? "text-warning" : "text-foreground" },
+                { label: "Uyarılı", value: `${prefix}${aiCount}`, href: "/komisyon?hasAiWarning=true", accent: aiCount > 0 ? "text-warning" : "text-foreground" },
                 { label: "Belirsiz bulgulu", value: `${prefix}${uncertainCount}`, href: "/komisyon?hasUncertain=true", accent: uncertainCount > 0 ? "text-warning" : "text-foreground" },
                 { label: "Teknik hatalı", value: `${prefix}${techCount}`, href: "/komisyon?hasTechnicalError=true", accent: techCount > 0 ? "text-destructive" : "text-foreground" },
               ] as const).map(card => (
@@ -252,7 +252,7 @@ function CommissionHome({ navigate, user }: PageContext) {
                         </span>
                         <span className="text-muted-foreground">
                           {i.currentDocumentCount} belge
-                          {i.aiWarningsCount > 0 ? ` · ${i.aiWarningsCount} AI uyarısı` : ""}
+                          {i.aiWarningsCount > 0 ? ` · ${i.aiWarningsCount} uyarı` : ""}
                           {i.uncertainCount > 0 ? ` · ${i.uncertainCount} belirsiz` : ""}
                           {i.technicalErrorCount > 0 ? ` · ${i.technicalErrorCount} teknik hata` : ""}
                         </span>
@@ -363,7 +363,7 @@ function Queue({ navigate }: PageContext) {
           </select>
         </label>
         <div className="flex flex-wrap gap-2">
-          <FilterToggle label="AI uyarısı" checked={flags.hasAiWarning} onChange={v => setFlags(f => ({ ...f, hasAiWarning: v }))} />
+          <FilterToggle label="Uyarı" checked={flags.hasAiWarning} onChange={v => setFlags(f => ({ ...f, hasAiWarning: v }))} />
           <FilterToggle label="Belirsiz" checked={flags.hasUncertain} onChange={v => setFlags(f => ({ ...f, hasUncertain: v }))} />
           <FilterToggle label="Teknik hata" checked={flags.hasTechnicalError} onChange={v => setFlags(f => ({ ...f, hasTechnicalError: v }))} />
         </div>
@@ -393,7 +393,7 @@ function Queue({ navigate }: PageContext) {
                   {labels[i.status] ?? i.status}
                 </span>
                 <p className="text-muted-foreground">
-                  {i.currentDocumentCount} belge · AI uyarısı {i.aiWarningsCount} · Belirsiz {i.uncertainCount} · Teknik hata {i.technicalErrorCount}
+                  {i.currentDocumentCount} belge · uyarı {i.aiWarningsCount} · Belirsiz {i.uncertainCount} · Teknik hata {i.technicalErrorCount}
                 </p>
               </div>
               <button type="button" className={btn + " justify-self-start md:justify-self-end"} onClick={() => navigate("/komisyon/" + i.id)}>

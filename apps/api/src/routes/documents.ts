@@ -194,7 +194,7 @@ export function createDocumentRoutes(database: ReturnType<typeof createDatabase>
         if (!snapshot) throw new DocumentFailure(404,"NOT_FOUND","Kayıt bulunamadı.");
         const readiness = await repository.readiness(request.params.applicationId);
         const blockingIssues = snapshot.findings.filter((item: any) => item.blocksSubmission);
-        const aiWarnings = snapshot.findings.filter((item: any) => item.sourceType === "ai" && item.status === "issue");
+        const aiWarnings = snapshot.findings.filter((item: any) => item.status === "issue" && !item.blocksSubmission);
         const uncertainItems = snapshot.findings.filter((item: any) => item.status === "uncertain");
         const technicalErrors = snapshot.findings.filter((item: any) => item.status === "technical_error");
         return { applicationId: request.params.applicationId, ruleSetVersionId: snapshot.application.ruleSetVersionId,

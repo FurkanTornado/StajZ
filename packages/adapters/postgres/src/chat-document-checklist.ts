@@ -53,7 +53,7 @@ export class PostgresDocumentChecklistPort implements DocumentChecklistPort {
         ) terminal ON true
         LEFT JOIN LATERAL (
           SELECT count(*) FILTER (WHERE f.blocks_submission AND f.status='issue') AS blocking_count,
-            count(*) FILTER (WHERE f.ai_execution IS NOT NULL AND f.status='issue') AS warning_count,
+            count(*) FILTER (WHERE f.status='issue' AND NOT f.blocks_submission) AS warning_count,
             count(*) FILTER (WHERE f.status='uncertain') AS uncertain_count,
             count(*) FILTER (WHERE f.status='technical_error' AND terminal.status<>'failed') AS technical_count
           FROM findings f WHERE f.analysis_run_id=terminal.id

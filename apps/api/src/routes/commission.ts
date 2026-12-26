@@ -86,7 +86,7 @@ export function createCommissionRoutes(database: ReturnType<typeof createDatabas
         LEFT JOIN LATERAL (
           SELECT count(DISTINCT d.id) AS doc_count,
             count(f.id) FILTER (WHERE f.blocks_submission AND f.status='issue') AS blocking,
-            count(f.id) FILTER (WHERE f.source_type='ai' AND f.status='issue') AS ai,
+            count(f.id) FILTER (WHERE f.status='issue' AND NOT f.blocks_submission) AS ai,
             count(f.id) FILTER (WHERE f.status='uncertain') AS uncertain,
             count(DISTINCT dv.id) FILTER (WHERE ar.status='failed' OR ar.status='cancelled' OR f.status='technical_error') AS technical
           FROM documents d JOIN document_versions dv ON dv.id=d.current_version_id AND dv.is_current
