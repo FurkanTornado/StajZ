@@ -205,6 +205,13 @@ export interface DocumentReadResult {
   readonly needsOcr: boolean;
   readonly uncertainCells: readonly UncertainCellInfo[];
   readonly securityNotes: readonly DocumentSecurityNote[];
+  readonly pdfImages?: readonly PdfImageRegion[];
+  readonly pdfImageInspectionComplete?: boolean;
+}
+
+export interface PdfImageRegion {
+  readonly location: Extract<FindingLocation, { kind: "page_region" }>;
+  readonly pageAreaRatio: number;
 }
 
 export interface ReadDocumentOptions {

@@ -198,6 +198,15 @@ describe("document adapter readers", () => {
     }
   });
 
+  it("records embedded PDF image regions without changing the safe preview", async () => {
+    const result = await readDocument(buildSyntheticPdf({ pages: [[]], imageRect: [100, 200, 80, 40] }), { id: "pdf-image", type: "pdf", version: 1 });
+    expect(result.pdfImageInspectionComplete).toBe(true);
+    expect(result.pdfImages).toHaveLength(1);
+    expect(result.pdfImages?.[0]?.location).toMatchObject({ kind: "page_region", page: 1 });
+    expect(result.preview.kind).toBe("pdf");
+    if (result.preview.kind === "pdf") expect(result.preview.pages[0]?.segments).toEqual([]);
+  });
+
   it("validates PNG/JPEG headers and marks images for OCR", async () => {
     const pngResult = await readDocument(buildSyntheticPng(100, 200), { id: "img-png", type: "png", version: 1 });
     expect(pngResult.needsOcr).toBe(true);

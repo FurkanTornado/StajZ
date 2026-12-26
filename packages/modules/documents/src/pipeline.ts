@@ -7,6 +7,7 @@ import {
   type SafePreviewContent,
   type UncertainCellInfo,
 } from "@stajz/adapter-documents";
+const PDF_SCAN_COVERAGE_THRESHOLD = 0.88;
 import {
   AiPortError,
   supportsTask,
@@ -137,7 +138,7 @@ function findingRequiresHumanReview(finding: Finding): boolean {
   return (
     finding.status === "uncertain" ||
     finding.status === "technical_error" ||
-    (finding.status === "issue" && (finding.sourceType === "ai" || finding.aiExecution !== undefined))
+    (finding.status === "issue" && (finding.sourceType === "ai" || finding.aiExecution !== undefined || ["EK1-19", "EK1-20", "EK1-22"].includes(finding.ruleId)))
   );
 }
 
@@ -858,6 +859,48 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
         );
       }
     }
+  }
+
+  if (document.type === "pdf" && preview.kind === "pdf" && readResult.pdfImageInspectionComplete === false) {
+    pFindings = pFindings.map((finding) => ["EK1-19", "EK1-20", "EK1-22"].includes(finding.ruleId) && finding.status !== "issue" && finding.status !== "technical_error"
+      ? { ...finding, status: "uncertain", sourceType: "deterministic_rule", blocksSubmission: false, explanation: "PDF içindeki resimler teknik nedenle incelenemedi. İnsan incelemesi gerekir; bu bir sahtecilik kararı değildir.", location: { kind: "document" } }
+      : finding);
+  }
+  if (document.type === "pdf" && readResult.pdfImages !== undefined && readResult.pdfImages.length > 0 && preview.kind === "pdf") {
+    const areaByPage = new Map<number, number>();
+    for (const image of readResult.pdfImages) areaByPage.set(image.location.page, (areaByPage.get(image.location.page) ?? 0) + image.pageAreaRatio);
+    const targeted = new Map<string, { status: "issue" | "uncertain"; location: Finding["location"] }>();
+    for (const image of readResult.pdfImages) {
+      const page = preview.pages.find((candidate) => candidate.page === image.location.page);
+      const headings = page?.segments ?? [];
+      const imageBox = image.location;
+      const hasHeading = (pattern: RegExp): boolean => headings.some((segment) => pattern.test(segment.text) && segment.location.kind === "page_region" && segment.location.y <= imageBox.y + imageBox.height + 0.18 && segment.location.y + segment.location.height >= imageBox.y - 0.08);
+      const scan = (areaByPage.get(imageBox.page) ?? 0) >= PDF_SCAN_COVERAGE_THRESHOLD;
+      const isStampBox = hasHeading(/imza\s*\/\s*kaşe|imza\s*kaşe/i);
+      const isStudentBox = hasHeading(/öğrencinin\s+onayı/i);
+      if (isStampBox) for (const ruleId of ["EK1-19", "EK1-20"]) targeted.set(ruleId, { status: scan ? "uncertain" : "issue", location: imageBox });
+      if (isStudentBox) targeted.set("EK1-22", { status: scan ? "uncertain" : "issue", location: imageBox });
+      if (scan && (isStampBox || isStudentBox)) for (const ruleId of ["EK1-19", "EK1-20", "EK1-22"]) targeted.set(ruleId, { status: "uncertain", location: imageBox });
+    }
+    pFindings = pFindings.map((finding) => {
+      const code = targeted.get(finding.ruleId);
+      if (code === undefined) return finding;
+      if (code.status === "issue") return {
+        id: finding.id, ruleId: finding.ruleId, ruleVersion, document, status: "issue",
+        sourceType: "deterministic_rule", blocksSubmission: false,
+        explanation: "İmza veya kaşe alanında PDF’e eklenmiş resim bulundu. Bu görsel bulgu insan incelemesini destekler; sahtecilik kararı değildir.",
+        location: code.location,
+      };
+      if (code.status === "uncertain" && finding.status === "issue") return finding;
+      if (code.status === "uncertain" && finding.status === "technical_error") return finding;
+      const status = finding.status === "issue" || finding.status === "technical_error" ? finding.status : "uncertain";
+      return {
+        id: finding.id, ruleId: finding.ruleId, ruleVersion, document, status,
+        sourceType: "deterministic_rule", blocksSubmission: false,
+        explanation: status === "issue" ? "İmza veya kaşe alanında PDF’e eklenmiş resim bulundu. Bu görsel bulgu insan incelemesini destekler; sahtecilik kararı değildir." : "PDF sayfasındaki resim nedeniyle imza veya kaşe alanı güvenle değerlendirilemedi. İnsan incelemesi gerekir; bu görsel bulgu sahtecilik kararı değildir.",
+        location: code.location,
+      };
+    });
   }
 
   const allFindings = [...kFindings, ...mFindings, ...pFindings]

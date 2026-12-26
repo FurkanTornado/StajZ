@@ -184,6 +184,7 @@ function pdfStringLiteral(text: string): string {
 
 export function buildSyntheticPdf(options: {
   readonly pages: readonly (readonly { readonly text: string; readonly x: number; readonly y: number; readonly fontSize?: number }[])[];
+  readonly imageRect?: readonly [number, number, number, number];
   readonly withJsAction?: boolean;
 }): Uint8Array {
   const objects: string[] = [];
@@ -193,15 +194,19 @@ export function buildSyntheticPdf(options: {
   objects.push("");
   objects.push("");
   objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+  const imageObjectNum = options.imageRect === undefined ? undefined : objects.length + 1;
+  if (imageObjectNum !== undefined) objects.push(`<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\nstream\n${String.fromCharCode(255, 0, 0)}\nendstream`);
 
   for (const pageLines of options.pages) {
-    const ops = pageLines.map((line) => `BT /F1 ${line.fontSize ?? 12} Tf ${line.x} ${line.y} Td ${pdfStringLiteral(line.text)} Tj ET`).join("\n");
+    const imageOps = options.imageRect === undefined ? "" : `q ${options.imageRect[2]} 0 0 ${options.imageRect[3]} ${options.imageRect[0]} ${options.imageRect[1]} cm /Im1 Do Q`;
+    const ops = [...pageLines.map((line) => `BT /F1 ${line.fontSize ?? 12} Tf ${line.x} ${line.y} Td ${pdfStringLiteral(line.text)} Tj ET`), imageOps].filter(Boolean).join("\n");
     const streamObjNum = objects.length + 1;
     const streamBytes = Buffer.byteLength(ops, "latin1");
     objects.push(`<< /Length ${streamBytes} >>\nstream\n${ops}\nendstream`);
 
     const pageObjNum = objects.length + 1;
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >> >> /Contents ${streamObjNum} 0 R >>`);
+    const imageResource = imageObjectNum === undefined ? "" : ` /XObject << /Im1 ${imageObjectNum} 0 R >>`;
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >>${imageResource} >> /Contents ${streamObjNum} 0 R >>`);
     pageObjNums.push(pageObjNum);
   }
 

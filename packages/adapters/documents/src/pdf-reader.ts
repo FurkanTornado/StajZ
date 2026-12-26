@@ -1,5 +1,5 @@
 import type { DocumentReference, FindingLocation, TextExtractionResult } from "@stajz/contracts";
-import { getDocument, Util, VerbosityLevel } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { getDocument, OPS, Util, VerbosityLevel } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { TextItem } from "pdfjs-dist/types/src/display/api.js";
 import { sanitizePlainText } from "./sanitize-text.js";
 import {
@@ -9,9 +9,39 @@ import {
   type DocumentReadResult,
   type PdfPreviewPage,
   type PdfPreviewSegment,
+  type PdfImageRegion,
 } from "./types.js";
 
 const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
+export const PDF_SCAN_COVERAGE_THRESHOLD = 0.88;
+
+function multiply(a: number[], b: number[]): number[] { return Util.transform(a, b); }
+
+function pdfImageRegions(operatorList: { fnArray: number[]; argsArray: unknown[][] }, viewport: { transform: number[]; width: number; height: number }, page: number): PdfImageRegion[] {
+  const output: PdfImageRegion[] = [];
+  const stack: number[][] = [];
+  let ctm = [1, 0, 0, 1, 0, 0];
+  for (let i = 0; i < operatorList.fnArray.length; i += 1) {
+    const op = operatorList.fnArray[i];
+    if (op === undefined) continue;
+    const args = operatorList.argsArray[i] ?? [];
+    if (op === OPS.save) { stack.push(ctm); continue; }
+    if (op === OPS.restore) { ctm = stack.pop() ?? ctm; continue; }
+    if (op === OPS.transform && args.length >= 6) { ctm = multiply(ctm, args.slice(0, 6).map(Number)); continue; }
+    if (op === OPS.paintFormXObjectBegin && Array.isArray(args[0]) && args[0].length >= 6) { stack.push(ctm); ctm = multiply(ctm, args[0].map(Number)); continue; }
+    if (op === OPS.paintFormXObjectEnd) { ctm = stack.pop() ?? ctm; continue; }
+    const imageOps = new Set<number>([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject, OPS.paintImageMaskXObjectGroup, OPS.paintImageXObjectRepeat, OPS.paintInlineImageXObjectGroup]);
+    if (!imageOps.has(op)) continue;
+    const matrix = multiply(viewport.transform, ctm);
+    const corners = [[0, 0], [1, 0], [0, 1], [1, 1]].map((point) => { const x = point[0]!; const y = point[1]!; return [matrix[0]! * x + matrix[2]! * y + matrix[4]!, matrix[1]! * x + matrix[3]! * y + matrix[5]!]; });
+    const x0 = Math.max(0, Math.min(...corners.map((p) => p[0]!)));
+    const y0 = Math.max(0, Math.min(...corners.map((p) => p[1]!)));
+    const x1 = Math.min(viewport.width, Math.max(...corners.map((p) => p[0]!)));
+    const y1 = Math.min(viewport.height, Math.max(...corners.map((p) => p[1]!)));
+    if (x1 > x0 && y1 > y0) output.push({ location: toPageRegion(page, x0, y0, x1, y1, viewport.width, viewport.height), pageAreaRatio: ((x1 - x0) * (y1 - y0)) / (viewport.width * viewport.height) });
+  }
+  return output;
+}
 
 interface PositionedSpan {
   readonly text: string;
@@ -173,6 +203,8 @@ export async function readPdf(
     }
 
     const pages: PdfPreviewPage[] = [];
+    const pdfImages: PdfImageRegion[] = [];
+    let pdfImageInspectionComplete = true;
     const segments: Extract<TextExtractionResult, { status: "success" }>["segments"] = [];
     const textParts: string[] = [];
 
@@ -184,6 +216,25 @@ export async function readPdf(
           throw new DocumentReadError("unsupported_file", "pdf_javascript_detected", "JavaScript içeren PDF sayfası kabul edilmez.");
         }
         const viewport = page.getViewport({ scale: 1.0 });
+        try {
+          const operatorList = await page.getOperatorList();
+          pdfImages.push(...pdfImageRegions(operatorList, viewport, pageNumber));
+          const annotations = await page.getAnnotations({ intent: "display" });
+          for (const annotation of annotations) {
+            if (annotation.subtype === "Stamp") {
+              // Appearance streams vary by PDF producer; unsupported stamp appearances are reported as an unlocated region.
+              const rect = annotation.rect;
+              if (Array.isArray(rect) && rect.length === 4) {
+                const [x0, y0, x1, y1] = rect;
+                const a = viewport.convertToViewportPoint(x0, y0);
+                const b = viewport.convertToViewportPoint(x1, y1);
+                pdfImages.push({ location: toPageRegion(pageNumber, Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[0], b[0]), Math.max(a[1], b[1]), viewport.width, viewport.height), pageAreaRatio: Math.abs((b[0] - a[0]) * (b[1] - a[1])) / (viewport.width * viewport.height) });
+              }
+            }
+          }
+        } catch {
+          pdfImageInspectionComplete = false;
+        }
         const content = await page.getTextContent();
         const spans: PositionedSpan[] = [];
 
@@ -237,6 +288,8 @@ export async function readPdf(
       needsOcr: !hasEmbeddedText,
       uncertainCells: [],
       securityNotes: [],
+      pdfImages,
+      pdfImageInspectionComplete,
     };
   } catch (error) {
     if (error instanceof DocumentReadError) throw error;
