@@ -74,12 +74,14 @@ export interface DocxParagraphPreviewBlock {
   readonly paragraphIndex: number;
   readonly text: string;
   readonly location: Extract<FindingLocation, { kind: "docx_paragraph" }>;
+  readonly hasComputedValue?: boolean;
 }
 
 export interface DocxTablePreviewCell {
   readonly cellIndex: number;
   readonly text: string;
   readonly location: Extract<FindingLocation, { kind: "docx_table_cell" }>;
+  readonly hasComputedValue?: boolean;
 }
 
 export interface DocxTablePreviewRow {
@@ -95,9 +97,36 @@ export interface DocxTablePreviewBlock {
 
 export type DocxPreviewBlock = DocxParagraphPreviewBlock | DocxTablePreviewBlock;
 
+export interface DocxHeaderParagraphBlock {
+  readonly kind: "paragraph";
+  readonly text: string;
+  readonly location: Extract<FindingLocation, { kind: "document" }>;
+  readonly hasComputedValue?: boolean;
+}
+
+export interface DocxHeaderTableCell {
+  readonly cellIndex: number;
+  readonly text: string;
+  readonly location: Extract<FindingLocation, { kind: "document" }>;
+  readonly hasComputedValue?: boolean;
+}
+
+export interface DocxHeaderTableRow {
+  readonly rowIndex: number;
+  readonly cells: readonly DocxHeaderTableCell[];
+}
+
+export interface DocxHeaderTableBlock {
+  readonly kind: "table";
+  readonly rows: readonly DocxHeaderTableRow[];
+}
+
+export type DocxHeaderBlock = DocxHeaderParagraphBlock | DocxHeaderTableBlock;
+
 export interface DocxSafePreview {
   readonly kind: "docx";
   readonly blocks: readonly DocxPreviewBlock[];
+  readonly headers?: readonly DocxHeaderBlock[];
 }
 
 export type XlsxCellValueStatus =

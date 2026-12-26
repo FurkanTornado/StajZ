@@ -192,6 +192,7 @@ const RAW_LABEL_ENTRIES: readonly (readonly [string, ExtractableFieldKey])[] = [
   ["revizyon tarihi", "formRevisionDate"],
   ["revizyon no", "formRevisionNo"],
   ["sayfa", "formPageRef"],
+  ["sayfa no", "formPageRef"],
 ];
 
 export const LABEL_TO_FIELD: ReadonlyMap<string, ExtractableFieldKey> = new Map(

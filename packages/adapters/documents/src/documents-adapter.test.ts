@@ -345,4 +345,101 @@ describe("document adapter readers", () => {
       expect(segments[5]?.location.x).toBeCloseTo(430 / 600, 4);
     }
   });
+
+  it("reads DOCX header tables with document location, marks PAGE/NUMPAGES computed, and enforces limits and security", async () => {
+    const headerXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+  <w:tbl>
+    <w:tr>
+      <w:tc><w:p><w:r><w:t>Doküman No</w:t></w:r></w:p></w:tc>
+      <w:tc><w:p><w:r><w:t>KDYS.FR.0296</w:t></w:r></w:p></w:tc>
+    </w:tr>
+    <w:tr>
+      <w:tc><w:p><w:r><w:t>Sayfa No</w:t></w:r></w:p></w:tc>
+      <w:tc><w:p>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+        <w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+        <w:r><w:t>1</w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="end"/></w:r>
+        <w:r><w:t>/</w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+        <w:r><w:instrText xml:space="preserve"> NUMPAGES </w:instrText></w:r>
+        <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+        <w:r><w:t>3</w:t></w:r>
+        <w:r><w:fldChar w:fldCharType="end"/></w:r>
+      </w:p></w:tc>
+    </w:tr>
+  </w:tbl>
+</w:hdr>`;
+    const docXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <w:body>
+    <w:p><w:r><w:t>EK-1</w:t></w:r></w:p>
+    <w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK "https://example.test" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>Bağlantı</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>
+    <w:sectPr><w:headerReference w:type="default" r:id="rIdHdr"/></w:sectPr>
+  </w:body>
+</w:document>`;
+    const relsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdHdr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>
+</Relationships>`;
+    const headerRelsXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rExt" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="https://evil.invalid" TargetMode="External"/>
+</Relationships>`;
+
+    const docxWithHeader = buildSyntheticDocx({
+      rawDocumentXml: docXml,
+      documentRelsXml: relsXml,
+      extraFiles: {
+        "word/header1.xml": strToU8(headerXml),
+        "word/_rels/header1.xml.rels": strToU8(headerRelsXml),
+      },
+    });
+    const res = await readDocument(docxWithHeader, { id: "docx-hdr", type: "docx", version: 1 });
+    expect(res.securityNotes).toContain("external_relationships_ignored");
+    expect(res.preview.kind).toBe("docx");
+    if (res.preview.kind === "docx") {
+      // Body paragraph indices must remain 0-based and unshifted by header blocks.
+      expect(res.preview.blocks[0]).toMatchObject({ kind: "paragraph", paragraphIndex: 0, text: "EK-1" });
+      expect(res.preview.blocks[1]).toMatchObject({ kind: "paragraph", paragraphIndex: 1, text: "Bağlantı" });
+      expect(res.preview.blocks[1]?.kind === "paragraph" && res.preview.blocks[1].hasComputedValue).toBeFalsy();
+      expect(res.preview.headers).toHaveLength(1);
+      const hdrTable = res.preview.headers?.[0];
+      expect(hdrTable?.kind).toBe("table");
+      if (hdrTable?.kind === "table") {
+        expect(hdrTable.rows[0]?.cells[1]).toMatchObject({ text: "KDYS.FR.0296", location: { kind: "document" } });
+        expect(hdrTable.rows[0]?.cells[1]?.hasComputedValue).toBeFalsy();
+        expect(hdrTable.rows[1]?.cells[1]).toMatchObject({ text: "1/3", location: { kind: "document" }, hasComputedValue: true });
+      }
+    }
+
+    // Header tables/cells count toward document limits.
+    await expect(
+      readDocument(docxWithHeader, { id: "docx-hdr-limit", type: "docx", version: 1 }, { limits: { maxTableCells: 2 } }),
+    ).rejects.toMatchObject({ reason: "limit_exceeded" });
+
+    // XXE inside header XML is rejected.
+    const xxeHeaderDocx = buildSyntheticDocx({
+      rawDocumentXml: docXml,
+      documentRelsXml: relsXml,
+      extraFiles: {
+        "word/header1.xml": strToU8(`<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe "boom">]><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"/>`),
+      },
+    });
+    await expect(readDocument(xxeHeaderDocx, { id: "docx-hdr-xxe", type: "docx", version: 1 }))
+      .rejects.toMatchObject({ reason: "xxe_detected" });
+
+    // Path traversal header target is rejected.
+    const traversalHeaderDocx = buildSyntheticDocx({
+      rawDocumentXml: docXml,
+      documentRelsXml: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rIdHdr" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="../../etc/passwd"/>
+</Relationships>`,
+    });
+    await expect(readDocument(traversalHeaderDocx, { id: "docx-hdr-trav", type: "docx", version: 1 }))
+      .rejects.toMatchObject({ reason: "invalid_path" });
+  });
 });

@@ -9,7 +9,7 @@ import {
 } from "@stajz/ai-core";
 import type { AiExecution, Finding, FindingLocation, TextExtractionResult } from "@stajz/contracts";
 import type { PRuleId } from "./field-catalog.js";
-import { parseUntrustedAssignment } from "./field-extractor.js";
+import { extractUntrustedTextAssignments } from "./field-extractor.js";
 
 const mockCapabilities: CapabilityDeclaration = {
   taskTypes: ["structured_extraction", "vision_review", "ocr"],
@@ -137,17 +137,13 @@ export function createMockStructuredExtractionPort(
       }
 
       const fields: StructuredField[] = [];
-      for (const line of request.text.split(/\r?\n/)) {
-        // Untrusted lines that do not match the allowlisted field catalog are ignored.
-        const parsed = parseUntrustedAssignment(line);
-        if (parsed !== undefined) {
-          fields.push({
-            name: parsed.field,
-            value: parsed.value,
-            confidence: "certain",
-            source: { kind: "document" },
-          });
-        }
+      for (const parsed of extractUntrustedTextAssignments(request.text)) {
+        fields.push({
+          name: parsed.field,
+          value: parsed.value,
+          confidence: "certain",
+          source: { kind: "document" },
+        });
       }
       if (options.extraFields !== undefined) {
         fields.push(...options.extraFields);

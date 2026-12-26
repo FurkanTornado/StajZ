@@ -30,9 +30,12 @@ export {
 export {
   buildUntrustedPlainText,
   extractFieldsFromPreview,
+  extractUntrustedTextAssignments,
   mergeStructuredExtraction,
   parseUntrustedAssignment,
   sanitizeLocationForDocument,
+  splitNationalIdAndNationality,
+  splitStudentEmailAndPhone,
   type FieldExtractionResult,
 } from "./field-extractor.js";
 export {
