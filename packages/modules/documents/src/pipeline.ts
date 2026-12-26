@@ -7,36 +7,6 @@ import {
   type SafePreviewContent,
   type UncertainCellInfo,
 } from "@stajz/adapter-documents";
-const PDF_SCAN_COVERAGE_THRESHOLD = 0.88;
-type PdfImageRegion = NonNullable<Awaited<ReturnType<typeof readDocument>>["pdfImages"]>[number];
-
-function normalizePdfLabel(value: string): string {
-  return value.normalize("NFC").replace(/\s+/g, " ").trim().toLocaleLowerCase("tr-TR").replace(/\s*\/\s*/g, "/");
-}
-
-function combinedImageArea(images: readonly PdfImageRegion[], page: number): number {
-  const regions = images.filter((image) => image.location.page === page).map(({ location }) => ({
-    x0: location.x, y0: location.y, x1: location.x + location.width, y1: location.y + location.height,
-  }));
-  const xs = [...new Set(regions.flatMap(({ x0, x1 }) => [x0, x1]))].sort((a, b) => a - b);
-  let area = 0;
-  for (let index = 0; index < xs.length - 1; index += 1) {
-    const left = xs[index]!;
-    const right = xs[index + 1]!;
-    const intervals = regions.filter((region) => region.x0 < right && region.x1 > left).map(({ y0, y1 }) => [y0, y1] as const).sort((a, b) => a[0] - b[0]);
-    let covered = 0;
-    let start: number | undefined;
-    let end = 0;
-    for (const [y0, y1] of intervals) {
-      if (start === undefined) { start = y0; end = y1; }
-      else if (y0 <= end) end = Math.max(end, y1);
-      else { covered += end - start; start = y0; end = y1; }
-    }
-    if (start !== undefined) covered += end - start;
-    area += (right - left) * covered;
-  }
-  return area;
-}
 import {
   AiPortError,
   supportsTask,
@@ -79,6 +49,7 @@ import {
   sanitizeLocationForDocument,
   type FieldExtractionResult,
 } from "./field-extractor.js";
+import { applyPdfImageDecisions } from "./pdf-image-rules.js";
 
 export interface VerificationAiConfig {
   readonly disabled?: boolean;
@@ -890,45 +861,11 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
     }
   }
 
-  if (document.type === "pdf" && preview.kind === "pdf" && readResult.pdfImageInspectionComplete === false) {
-    pFindings = pFindings.map((finding) => ["EK1-19", "EK1-20", "EK1-22"].includes(finding.ruleId) && finding.status !== "issue" && finding.status !== "technical_error"
-      ? { ...finding, status: "uncertain", sourceType: "deterministic_rule", blocksSubmission: false, explanation: "PDF içindeki resimler teknik nedenle incelenemedi. İnsan incelemesi gerekir; bu bir sahtecilik kararı değildir.", location: { kind: "document" } }
-      : finding);
-  }
-  if (document.type === "pdf" && readResult.pdfImages !== undefined && readResult.pdfImages.length > 0 && preview.kind === "pdf") {
-    const areaByPage = new Map<number, number>();
-    for (const page of preview.pages) areaByPage.set(page.page, combinedImageArea(readResult.pdfImages, page.page));
-    const targeted = new Map<string, { status: "issue" | "uncertain"; location: Finding["location"] }>();
-    for (const image of readResult.pdfImages) {
-      const page = preview.pages.find((candidate) => candidate.page === image.location.page);
-      const headings = page?.segments ?? [];
-      const imageBox = image.location;
-      const hasHeading = (phrase: string): boolean => headings.some((segment) => normalizePdfLabel(segment.text).includes(phrase) && segment.location.kind === "page_region" && segment.location.y <= imageBox.y + imageBox.height + 0.18 && segment.location.y + segment.location.height >= imageBox.y - 0.08);
-      const scan = (areaByPage.get(imageBox.page) ?? 0) >= PDF_SCAN_COVERAGE_THRESHOLD;
-      const isStampBox = hasHeading("imza/kaşe");
-      const isStudentBox = hasHeading("öğrencinin onayı");
-      if (isStampBox) for (const ruleId of ["EK1-19", "EK1-20"]) targeted.set(ruleId, { status: scan ? "uncertain" : "issue", location: imageBox });
-      if (isStudentBox) targeted.set("EK1-22", { status: scan ? "uncertain" : "issue", location: imageBox });
-      if (scan && (isStampBox || isStudentBox)) for (const ruleId of ["EK1-19", "EK1-20", "EK1-22"]) targeted.set(ruleId, { status: "uncertain", location: imageBox });
-    }
-    pFindings = pFindings.map((finding) => {
-      const code = targeted.get(finding.ruleId);
-      if (code === undefined) return finding;
-      if (code.status === "issue") return {
-        id: finding.id, ruleId: finding.ruleId, ruleVersion, document, status: "issue",
-        sourceType: "deterministic_rule", blocksSubmission: false,
-        explanation: "İmza veya kaşe alanında PDF’e eklenmiş resim bulundu. Bu görsel bulgu insan incelemesini destekler; sahtecilik kararı değildir.",
-        location: code.location,
-      };
-      if (code.status === "uncertain" && finding.status === "issue") return finding;
-      if (code.status === "uncertain" && finding.status === "technical_error") return finding;
-      const status = finding.status === "issue" || finding.status === "technical_error" ? finding.status : "uncertain";
-      return {
-        id: finding.id, ruleId: finding.ruleId, ruleVersion, document, status,
-        sourceType: "deterministic_rule", blocksSubmission: false,
-        explanation: status === "issue" ? "İmza veya kaşe alanında PDF’e eklenmiş resim bulundu. Bu görsel bulgu insan incelemesini destekler; sahtecilik kararı değildir." : "PDF sayfasındaki resim nedeniyle imza veya kaşe alanı güvenle değerlendirilemedi. İnsan incelemesi gerekir; bu görsel bulgu sahtecilik kararı değildir.",
-        location: code.location,
-      };
+  if (preview.kind === "pdf") {
+    pFindings = applyPdfImageDecisions(pFindings, {
+      pages: preview.pages,
+      images: readResult.pdfImages ?? [],
+      inspectionComplete: readResult.pdfImageInspectionComplete !== false,
     });
   }
 

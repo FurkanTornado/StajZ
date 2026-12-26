@@ -182,38 +182,85 @@ function pdfStringLiteral(text: string): string {
   return `(${text.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)")})`;
 }
 
-export function buildSyntheticPdf(options: {
+export interface SynthPdfOptions {
   readonly pages: readonly (readonly { readonly text: string; readonly x: number; readonly y: number; readonly fontSize?: number }[])[];
+  /** Image drawn on every page as [x, y, width, height] in upright bottom-left page coordinates. */
   readonly imageRect?: readonly [number, number, number, number];
+  /** Extra content operators; may draw the image (/Im1) or the form XObject (/Fm1). */
+  readonly imageContent?: string;
+  /** Replaces the dictionary entries and data of the 1x1 image, e.g. to make it undecodable or huge. */
+  readonly image?: { readonly dictionary: string; readonly data: string };
+  /** Declares /Fm1, a form XObject that fills its unit square with the image. */
+  readonly formMatrix?: readonly [number, number, number, number, number, number];
+  /** Stamp annotation whose appearance is the image. */
+  readonly stampRect?: readonly [number, number, number, number];
+  /** Sets /Rotate 90 and rotates the content so the page still reads upright. */
+  readonly rotated?: boolean;
   readonly withJsAction?: boolean;
-}): Uint8Array {
+}
+
+export function buildSyntheticPdf(options: SynthPdfOptions): Uint8Array {
   const objects: string[] = [];
   const pageObjNums: number[] = [];
+  const addObject = (body: string): number => objects.push(body);
+  const stream = (dictionary: string, data: string): string =>
+    `<< ${dictionary} /Length ${Buffer.byteLength(data, "latin1")} >>\nstream\n${data}\nendstream`;
+
+  // WinAnsi lacks some Turkish letters: give them spare byte codes and describe them with a ToUnicode map.
+  const extraChars = [...new Set(options.pages.flat().flatMap((line) => [...line.text]).filter((char) => char.charCodeAt(0) > 0xff))];
+  const encode = (text: string): string =>
+    [...text].map((char) => (extraChars.includes(char) ? String.fromCharCode(0x80 + extraChars.indexOf(char)) : char)).join("");
 
   // Object 1: Catalog, Object 2: Pages, Object 3: Font
-  objects.push("");
-  objects.push("");
-  objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
-  const imageObjectNum = options.imageRect === undefined ? undefined : objects.length + 1;
-  if (imageObjectNum !== undefined) objects.push(`<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Length 3 >>\nstream\n${String.fromCharCode(255, 0, 0)}\nendstream`);
+  addObject("");
+  addObject("");
+  addObject("");
+  let toUnicode = "";
+  if (extraChars.length > 0) {
+    const mappings = extraChars
+      .map((char, index) => `<${(0x80 + index).toString(16)}> <${char.charCodeAt(0).toString(16).padStart(4, "0")}>`)
+      .join("\n");
+    const cmap = `/CIDInit /ProcSet findresource begin 12 dict begin begincmap 1 begincodespacerange <00> <ff> endcodespacerange ${extraChars.length} beginbfchar\n${mappings}\nendbfchar endcmap end end`;
+    toUnicode = ` /ToUnicode ${addObject(stream("", cmap))} 0 R`;
+  }
+  objects[2] = `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding${toUnicode} >>`;
+
+  const image = options.image ?? {
+    dictionary: "/Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8",
+    data: String.fromCharCode(255, 0, 0),
+  };
+  const imageNum = addObject(stream(`/Type /XObject /Subtype /Image ${image.dictionary}`, image.data));
+  const formNum = addObject(stream(
+    `/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Matrix [${(options.formMatrix ?? [1, 0, 0, 1, 0, 0]).join(" ")}] /Resources << /XObject << /Im1 ${imageNum} 0 R >> >>`,
+    "q /Im1 Do Q",
+  ));
+  const appearanceNum = addObject(stream(
+    `/Type /XObject /Subtype /Form /BBox [0 0 1 1] /Resources << /XObject << /Im1 ${imageNum} 0 R >> >>`,
+    "q /Im1 Do Q",
+  ));
+  const annotations = options.stampRect === undefined
+    ? ""
+    : ` /Annots [${addObject(`<< /Type /Annot /Subtype /Stamp /Rect [${options.stampRect.join(" ")}] /AP << /N ${appearanceNum} 0 R >> >>`)} 0 R]`;
 
   for (const pageLines of options.pages) {
-    const imageOps = options.imageRect === undefined ? "" : `q ${options.imageRect[2]} 0 0 ${options.imageRect[3]} ${options.imageRect[0]} ${options.imageRect[1]} cm /Im1 Do Q`;
-    const ops = [...pageLines.map((line) => `BT /F1 ${line.fontSize ?? 12} Tf ${line.x} ${line.y} Td ${pdfStringLiteral(line.text)} Tj ET`), imageOps].filter(Boolean).join("\n");
-    const streamObjNum = objects.length + 1;
-    const streamBytes = Buffer.byteLength(ops, "latin1");
-    objects.push(`<< /Length ${streamBytes} >>\nstream\n${ops}\nendstream`);
-
-    const pageObjNum = objects.length + 1;
-    const imageResource = imageObjectNum === undefined ? "" : ` /XObject << /Im1 ${imageObjectNum} 0 R >>`;
-    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << /Font << /F1 3 0 R >>${imageResource} >> /Contents ${streamObjNum} 0 R >>`);
-    pageObjNums.push(pageObjNum);
+    const rect = options.imageRect;
+    const imageOps = rect === undefined ? "" : `q ${rect[2]} 0 0 ${rect[3]} ${rect[0]} ${rect[1]} cm /Im1 Do Q`;
+    const body = [
+      ...pageLines.map((line) => `BT /F1 ${line.fontSize ?? 12} Tf ${line.x} ${line.y} Td ${pdfStringLiteral(encode(line.text))} Tj ET`),
+      imageOps,
+      options.imageContent ?? "",
+    ].filter(Boolean).join("\n");
+    const ops = options.rotated === true ? `q 0 1 -1 0 800 0 cm\n${body}\nQ` : body;
+    const streamNum = addObject(stream("", ops));
+    const box = options.rotated === true ? "[0 0 800 600] /Rotate 90" : "[0 0 600 800]";
+    pageObjNums.push(addObject(
+      `<< /Type /Page /Parent 2 0 R /MediaBox ${box} /Resources << /Font << /F1 3 0 R >> /XObject << /Im1 ${imageNum} 0 R /Fm1 ${formNum} 0 R >> >> /Contents ${streamNum} 0 R${annotations} >>`,
+    ));
   }
 
   let catalogExtras = "";
   if (options.withJsAction === true) {
-    const jsObjNum = objects.length + 1;
-    objects.push(`<< /S /JavaScript /JS (app.alert('xss');) >>`);
+    const jsObjNum = addObject(`<< /S /JavaScript /JS (app.alert('xss');) >>`);
     catalogExtras = ` /OpenAction ${jsObjNum} 0 R /Names << /JavaScript << /Names [(init) ${jsObjNum} 0 R] >> >>`;
   }
 

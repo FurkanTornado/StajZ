@@ -93,6 +93,7 @@ export {
   type DocxTablePreviewCell,
   type DocxTablePreviewRow,
   type ImageSafePreview,
+  type PdfImageRegion,
   type PdfPreviewPage,
   type PdfPreviewSegment,
   type PdfSafePreview,

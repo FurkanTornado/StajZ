@@ -14,6 +14,7 @@ export interface DocumentReadLimits {
   readonly maxTotalCells: number;
   readonly maxXmlDepth: number;
   readonly maxImageDimension: number;
+  readonly maxImagePixels: number;
 }
 
 export const DEFAULT_DOCUMENT_READ_LIMITS: DocumentReadLimits = {
@@ -30,6 +31,7 @@ export const DEFAULT_DOCUMENT_READ_LIMITS: DocumentReadLimits = {
   maxTotalCells: 30_000,
   maxXmlDepth: 64,
   maxImageDimension: 16_384,
+  maxImagePixels: 50_000_000,
 };
 
 export type DocumentReadErrorReason =
@@ -211,7 +213,6 @@ export interface DocumentReadResult {
 
 export interface PdfImageRegion {
   readonly location: Extract<FindingLocation, { kind: "page_region" }>;
-  readonly pageAreaRatio: number;
 }
 
 export interface ReadDocumentOptions {
