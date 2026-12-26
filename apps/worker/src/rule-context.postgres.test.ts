@@ -27,7 +27,7 @@ const suite = describe.skipIf(databaseUrl === undefined)("worker rule context wi
       await client.query(`INSERT INTO internship_applications(id, student_id, department_id, term_id, policy_version_id,
         rule_set_version_id, internship_type, status) VALUES($1,$2,'00000000-0000-4000-8000-000000000611',
         '00000000-0000-4000-8000-000000000701','00000000-0000-4000-8000-000000000721',
-        '00000000-0000-4000-8000-000000000733','zorunlu_yaz','TASLAK')`, [applicationId, userId]);
+        '00000000-0000-4000-8000-000000000735','zorunlu_yaz','TASLAK')`, [applicationId, userId]);
       await client.query(`INSERT INTO storage_objects(id, bucket, storage_key, checksum, byte_size)
         VALUES($1,'local',$2,$3,1)`, [objectId, `ek1-worker/${objectId}`, "a".repeat(64)]);
       await client.query(`INSERT INTO documents(id, application_id, application_document_type) VALUES($1,$2,'EK-1')`, [documentId, applicationId]);
@@ -38,7 +38,7 @@ const suite = describe.skipIf(databaseUrl === undefined)("worker rule context wi
       await client.query("UPDATE documents SET current_version_id=$2 WHERE id=$1", [documentId, documentVersionId]);
       await client.query(`INSERT INTO analysis_runs(id, document_version_id, rule_set_version_id, policy_version_id,
         analysis_profile_version, run_number, trigger_kind, status, ai_execution)
-        VALUES($1,$2,'00000000-0000-4000-8000-000000000733','00000000-0000-4000-8000-000000000721',1,1,'auto_upload','queued',$3::jsonb)`,
+        VALUES($1,$2,'00000000-0000-4000-8000-000000000735','00000000-0000-4000-8000-000000000721',1,1,'auto_upload','queued',$3::jsonb)`,
       [analysisRunId, documentVersionId, JSON.stringify({ mode: "disabled", isMock: false, providerId: null, modelId: null,
         modelVersion: null, taskProfileId: "ek1-worker-context-test", taskProfileVersion: "1" })]);
 
@@ -62,6 +62,9 @@ const suite = describe.skipIf(databaseUrl === undefined)("worker rule context wi
       expect(evaluateInternship("10.07.2023", "04.08.2023")).toBe("pass");
       expect(evaluateInternship("08.07.2024", "05.08.2024")).toBe("pass");
       expect(evaluateInternship("04.08.2025", "29.08.2025")).toBe("pass");
+      expect(evaluateInternship("05.07.2027", "02.08.2027")).toBe("pass");
+      expect(evaluateInternship("06.09.2027", "01.10.2027")).toBe("pass");
+      expect(evaluateInternship("07.09.2027", "04.10.2027")).toBe("issue");
     } finally {
       await client.query("ROLLBACK");
       client.release();
