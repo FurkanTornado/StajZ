@@ -519,7 +519,7 @@ function nextStepsFor(
     if (canSubmit) {
       return [
         { title: "Komisyona gönder", detail: "Kesin eksik kalmadı; başvurunu iletebilirsin." },
-        { title: "İncelemeyi izle", detail: "AI uyarıları varsa komisyon inceler." },
+        { title: "İncelemeyi izle", detail: "Uyarı varsa komisyon inceler." },
         { title: "Sonucu bekle", detail: "Karar verilince bildirim alırsın." },
       ];
     }

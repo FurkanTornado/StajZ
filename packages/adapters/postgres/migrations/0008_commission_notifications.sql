@@ -69,14 +69,14 @@ BEGIN
     WHEN 'T10' THEN 'Başvuru reddedildi' ELSE 'Başvuru iptal edildi' END;
   message := heading;
   IF NEW.transition_id='T05' THEN
-    SELECT count(f.id) FILTER (WHERE f.status='issue' AND NOT f.blocks_submission)::int,
+    SELECT count(f.id) FILTER (WHERE f.source_type='ai' AND f.status='issue')::int,
       count(f.id) FILTER (WHERE f.status='uncertain')::int,
       count(DISTINCT dv.id) FILTER (WHERE ar.status IN ('failed','cancelled') OR f.status='technical_error')::int
       INTO ai_count,uncertain_count,technical_count
       FROM documents d JOIN document_versions dv ON dv.id=d.current_version_id AND dv.is_current
       JOIN analysis_runs ar ON ar.document_version_id=dv.id AND ar.is_latest_for_version
       LEFT JOIN findings f ON f.analysis_run_id=ar.id WHERE d.application_id=a.id;
-    message := heading || ' · Uyarı: ' || ai_count || ' · Belirsiz: ' || uncertain_count || ' · Teknik hata: ' || technical_count;
+    message := heading || ' · AI uyarısı: ' || ai_count || ' · Belirsiz: ' || uncertain_count || ' · Teknik hata: ' || technical_count;
   END IF;
   IF NEW.transition_id IN ('T06','T10','T11','T12') AND NEW.reason IS NOT NULL THEN
     message := left(heading || ': ' || NEW.reason,1000);

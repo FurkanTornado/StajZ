@@ -105,11 +105,15 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("komisyon ve bildirimler Postgre
       await docs.failAnalysis(first.analysisRunId,"Eski çalışma",false,attempt1!);
       await docs.completeAnalysis(first.analysisRunId,[],false,attempt1!);
       expect((await db.pool.query("SELECT status FROM analysis_runs WHERE id=$1",[first.analysisRunId])).rows[0].status).toBe("running");
-      await docs.completeAnalysis(first.analysisRunId,[{id:randomUUID(),ruleId:"AI-WARN",ruleVersion:"1",
-        document:{id:first.documentId,type:"pdf",version:2},status:"issue",sourceType:"ai",blocksSubmission:false,
+      await docs.completeAnalysis(first.analysisRunId,[{id:randomUUID(),ruleId:"CODE-WARN",ruleVersion:"1",
+        document:{id:first.documentId,type:"pdf",version:2},status:"issue",sourceType:"deterministic_rule",blocksSubmission:false,
         explanation:"Sentetik uyarı",location:{kind:"document"}},{id:randomUUID(),ruleId:"AI-UNCERTAIN",ruleVersion:"1",
         document:{id:first.documentId,type:"pdf",version:2},status:"uncertain",sourceType:"ai",blocksSubmission:false,
         explanation:"Sentetik belirsiz",location:{kind:"document"}}],true,attempt2!);
+      const warningReadiness = await docs.readiness(id);
+      expect(warningReadiness).toMatchObject({blockingIssuesCount:0,aiWarningsCount:1,blocksSubmission:false});
+      const warningFindings = await call("GET",base+"/findings",student);
+      expect(warningFindings.json()).toMatchObject({blockingIssues:[],aiWarnings:[{ruleId:"CODE-WARN",sourceType:"deterministic_rule",blocksSubmission:false}]});
       await docs.beginAnalysis(second.analysisRunId,second.analysisJobId);
       await docs.beginAnalysis(old.analysisRunId,old.analysisJobId);
       await docs.completeAnalysis(old.analysisRunId,[],false);
@@ -134,6 +138,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("komisyon ve bildirimler Postgre
       await reconcileApplications(db.pool);
       const ready = await state();
       expect(ready.status).toBe("KOMISYON_INCELEMESINDE");
+      const warningQueue = await call("GET","/commission/applications?hasAiWarning=true",commission);
+      expect(warningQueue.json().items.map((item:{id:string}) => item.id)).toContain(id);
+      const withoutWarnings = await call("GET","/commission/applications?hasAiWarning=false",commission);
+      expect(withoutWarnings.json().items.map((item:{id:string}) => item.id)).not.toContain(id);
       const t05 = await db.pool.query(`SELECT n.body FROM notifications n JOIN application_status_events e ON e.id=n.status_event_id
         JOIN users u ON u.id=n.recipient_user_id JOIN role_assignments r ON r.user_id=u.id
         WHERE e.application_id=$1 AND e.transition_id='T05' AND r.role='commission'`,[id]);
