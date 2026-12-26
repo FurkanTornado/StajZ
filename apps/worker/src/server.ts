@@ -61,6 +61,7 @@ await boss.work<{ analysisRunId: string }>("document-analysis", { batchSize: 1 }
         result.summary.requiresHumanReview,
         attempt,
         result.summary.aiExecutions[0] ?? workerConfiguredExecution,
+        result.comparisonValues,
       );
     } catch (error) {
       const permanent = isPermanentAnalysisError(error);

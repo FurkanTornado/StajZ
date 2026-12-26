@@ -4,7 +4,7 @@ import { DocumentReadError, readDocument, type DocumentStoragePort, type Malware
 import { AnalysisJobResponseSchema, AnalysisJobStartBodySchema, AnalysisJobStartResponseSchema, ApiErrorResponseSchema,
   ApplicationDocumentsResponseSchema, ApplicationFindingsResponseSchema, DocumentPreviewResponseSchema, DocumentVersionsResponseSchema,
   FindingsResponseSchema, UploadDocumentResponseSchema } from "@stajz/contracts";
-import { DocumentFailure, DocumentsService } from "@stajz/documents";
+import { compareApplicationToDocument, DocumentFailure, DocumentsService } from "@stajz/documents";
 import { canSubmitApplication } from "@stajz/internships";
 import { PostgresDocumentsRepository, type createDatabase } from "@stajz/postgres";
 import type { FastifyReply, FastifyRequest } from "fastify";
@@ -197,11 +197,28 @@ export function createDocumentRoutes(database: ReturnType<typeof createDatabase>
         const aiWarnings = snapshot.findings.filter((item: any) => item.status === "issue" && !item.blocksSubmission);
         const uncertainItems = snapshot.findings.filter((item: any) => item.status === "uncertain");
         const technicalErrors = snapshot.findings.filter((item: any) => item.status === "technical_error");
+        const comparison = snapshot.documentComparisons.reduce((result: { differences: unknown[]; suggestions: unknown[] }, item: { documentVersionId: string; values: Record<string, string> }) => {
+          const compared = compareApplicationToDocument({
+            application: {
+              companyName: snapshot.application.company?.name ?? null,
+              internshipStart: snapshot.application.plannedStartDate,
+              internshipEnd: snapshot.application.plannedEndDate,
+              studentName: snapshot.application.studentName,
+              studentNumber: snapshot.application.studentNumber,
+            },
+            document: item.values,
+            documentVersionId: item.documentVersionId,
+          });
+          result.differences.push(...compared.differences);
+          result.suggestions.push(...compared.suggestions);
+          return result;
+        }, { differences: [], suggestions: [] });
         return { applicationId: request.params.applicationId, ruleSetVersionId: snapshot.application.ruleSetVersionId,
           policyVersionId: snapshot.application.policyVersionId,
           allDocumentsAnalyzed: snapshot.allDocumentsAnalyzed,
           documents: snapshot.documents,
           canSubmit: canSubmitApplication(snapshot.application, readiness), blockingIssues, aiWarnings, uncertainItems, technicalErrors,
+          documentDifferences: comparison.differences, documentSuggestions: comparison.suggestions,
           aiExecutionSummary: snapshot.aiExecutionSummary };
       } catch (error) { return sendDocumentError(error, reply, request); }
     });

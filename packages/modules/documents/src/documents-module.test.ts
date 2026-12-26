@@ -123,12 +123,20 @@ describe("layered document verification pipeline (mock)", () => {
     // Determinism across repeated runs
     expect(second).toEqual(first);
     expect(first.outcome).toBe("completed");
+    if (first.outcome === "rejected") throw new Error("Sentetik EK-1 reddedilmemeli.");
     expect(first.findings).toHaveLength(25);
     expect(first.findings.every((f) => isFinding(f))).toBe(true);
     expect(first.findings.some((f) => INACTIVE_RULE_IDS.includes(f.ruleId as "EK1-23" | "EK1-24"))).toBe(false);
     expect(first.findings.some((f) => f.ruleId === "EK1-00")).toBe(true);
     expect(first.summary.passCount).toBe(25);
     expect(first.summary.blockingRuleIds).toEqual([]);
+    expect(first.comparisonValues).toEqual({
+      companyName: "Ornek Kurgu Yazilim",
+      internshipStart: "17.08.2026",
+      internshipEnd: "11.09.2026",
+      studentName: "Deneme Ogrenci",
+      studentNumber: "202313709999",
+    });
 
     const ek104 = first.findings.find((f) => f.ruleId === "EK1-04");
     expect(ek104?.sourceType).toBe("deterministic_rule");
@@ -297,6 +305,8 @@ describe("layered document verification pipeline (mock)", () => {
     expect(blurry.findings.every((f) => f.blocksSubmission === false)).toBe(true);
     expect(blurry.findings.every((f) => f.aiExecution?.isMock === true)).toBe(true);
     expect(blurry.summary.requiresHumanReview).toBe(true);
+    if (blurry.outcome === "rejected") throw new Error("Sentetik bulanık PDF okunmalı.");
+    expect(blurry.comparisonValues).toEqual({});
   });
 
   it("keeps K rules running and marks only M and P rules technical_error when AI is disabled", async () => {
