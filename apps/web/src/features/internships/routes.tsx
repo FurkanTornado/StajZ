@@ -1088,6 +1088,7 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
     const timer = window.setInterval(() => {
       documentLoad.reload();
       load.reload();
+      comparisons.reload();
     }, 1600);
     return () => window.clearInterval(timer);
   }, [hasActiveAnalysis]);
