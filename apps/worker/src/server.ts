@@ -6,6 +6,7 @@ import { createDatabase, connectAnalysisLease, DOCUMENT_ANALYSIS_QUEUE_OPTIONS, 
 import type { DocumentType } from "@stajz/contracts";
 import { isPermanentAnalysisError } from "./analysis-errors.js";
 import { createWorkerAiConfig } from "./ai-config.js";
+import { createWorkerRuleContext } from "./rule-context.js";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) throw new Error("DATABASE_URL zorunludur.");
@@ -43,20 +44,11 @@ await boss.work<{ analysisRunId: string }>("document-analysis", { batchSize: 1 }
       }
       const bytes = await storage.get({ bucket: input.bucket, key: input.storage_key });
       const document = { id: input.document_id, type: input.document_type as DocumentType, version: input.version_number };
-      const rules = input.calendar_rules as Array<{ parameterKey: string; value: string; unit: string }>;
-      const readRule = (key: string, fallback: number) => {
-        const parsed = Number(rules.find((rule) => rule.parameterKey === key)?.value);
-        return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
-      };
       const workerAiConfig = createWorkerAiConfig(process.env, String(input.analysis_profile_version));
       const result = await verifyDocument({
         bytes, document, filename: input.file_name_safe, declaredMimeType: input.mime_type,
         uploadedAt: new Date(input.uploaded_at).toISOString(),
-        ruleContext: {
-          profile: { id: input.rule_set_version_id, version: String(input.analysis_profile_version), studentNumberCode: "13709", studentNumberFirstYear: 2018,
-            requiredInternshipWorkdays: readRule("EK1-26", 20), submissionLeadTimeDays: readRule("EK1-21", 20), dependentRuleInputStatus: "uncertain" },
-          calendar: { internshipWindows: [] }, holidays: [], evaluationDate: new Date().toISOString().slice(0, 10),
-        },
+        ruleContext: createWorkerRuleContext(input),
         ai: workerAiConfig.verificationAi,
       });
       if (result.outcome === "rejected") {
