@@ -51,6 +51,10 @@ type UploadedVersion = {
 type ApplicationDocument = { documentId: string; applicationDocumentType: string; currentVersionId: string | null; versions: UploadedVersion[] };
 type DocumentTypePolicy = { applicationDocumentType: string; required: boolean; acceptedFormats: Array<"pdf" | "jpeg" | "png" | "docx" | "xlsx"> };
 type ApplicationDocuments = { items: ApplicationDocument[]; documentTypes: DocumentTypePolicy[] };
+type ApplicationFindings = {
+  documentDifferences: Array<{ field: "companyName" | "internshipStart" | "internshipEnd" | "studentName" | "studentNumber"; applicationValue: string; documentValue: string; documentVersionId: string }>;
+  documentSuggestions: Array<{ field: "companyName" | "internshipStart" | "internshipEnd"; value: string }>;
+};
 
 class ApiError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) { super(message); }
@@ -941,6 +945,7 @@ function ApplicationForm({ csrfToken, navigate, params }: PageContext) {
   const id = params.applicationId;
   const profile = useLoad<StudentProfile>("/students/me/profile");
   const load = useLoad<Application>(id ? "/applications/" + id : null);
+  const comparisons = useLoad<ApplicationFindings>(id ? "/applications/" + id + "/findings" : null);
   const [name, setName] = useState<string | null>(null);
   const [internshipType, setInternshipType] = useState("");
   const [start, setStart] = useState<string | null>(null);
@@ -1004,6 +1009,7 @@ function ApplicationForm({ csrfToken, navigate, params }: PageContext) {
   return (
     <section className="mx-auto max-w-xl space-y-5">
       <h1 className="text-3xl font-semibold">{id ? "Başvuru bilgilerini düzenle" : "Yeni başvuru"}</h1>
+      <p className="text-sm text-muted-foreground">Bu bilgiler başvuru listesinde görünür. Yüklediğin PDF'i değiştirmez.</p>
       {id && app && <p className="text-muted-foreground">{typeLabel(app.internshipType)}</p>}
       {!id && !profile.data.internshipTypes?.length && <p role="status" className="text-sm">Bu dönem için başvuru türü henüz açılmadı.</p>}
       <form className="space-y-4" onSubmit={e => { void save(e); }}>
@@ -1014,9 +1020,15 @@ function ApplicationForm({ csrfToken, navigate, params }: PageContext) {
             </select>
           </Field>
         )}
-        <Field label="Firma adı"><input className={inputClass} maxLength={200} value={name ?? app?.company?.name ?? ""} onChange={e => setName(e.target.value)} /></Field>
-        <Field label="Başlangıç tarihi"><input className={inputClass} type="date" value={start ?? app?.plannedStartDate ?? ""} onChange={e => setStart(e.target.value)} /></Field>
-        <Field label="Bitiş tarihi"><input className={inputClass} type="date" value={end ?? app?.plannedEndDate ?? ""} onChange={e => setEnd(e.target.value)} /></Field>
+        <Field label="Firma adı"><input className={inputClass} maxLength={200} value={name ?? app?.company?.name ?? ""} onChange={e => setName(e.target.value)} />
+          {comparisons.data?.documentSuggestions.filter(item => item.field === "companyName").map(item => <p key={item.field} className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">Belgede: {item.value}<button type="button" className={secondary} onClick={() => setName(item.value)}>Belgedekini kullan</button></p>)}
+        </Field>
+        <Field label="Başlangıç tarihi"><input className={inputClass} type="date" value={start ?? app?.plannedStartDate ?? ""} onChange={e => setStart(e.target.value)} />
+          {comparisons.data?.documentSuggestions.filter(item => item.field === "internshipStart").map(item => <p key={item.field} className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">Belgede: {dateLabel(item.value)}<button type="button" className={secondary} onClick={() => setStart(item.value)}>Belgedekini kullan</button></p>)}
+        </Field>
+        <Field label="Bitiş tarihi"><input className={inputClass} type="date" value={end ?? app?.plannedEndDate ?? ""} onChange={e => setEnd(e.target.value)} />
+          {comparisons.data?.documentSuggestions.filter(item => item.field === "internshipEnd").map(item => <p key={item.field} className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">Belgede: {dateLabel(item.value)}<button type="button" className={secondary} onClick={() => setEnd(item.value)}>Belgedekini kullan</button></p>)}
+        </Field>
         {error !== null && (
           <Notice error={error}>
             {id && error instanceof ApiError && error.status === 409 && (
@@ -1026,7 +1038,7 @@ function ApplicationForm({ csrfToken, navigate, params }: PageContext) {
         )}
         <FieldConflicts conflicts={conflicts} labels={{ name: "Firma adı", start: "Başlangıç tarihi", end: "Bitiş tarihi" }} resolve={resolve} />
         <button className={darkPrimary} disabled={busy || !!Object.keys(conflicts).length || (!id && !profile.data.internshipTypes?.length)}>
-          {busy ? "Kaydediliyor…" : "Taslağı kaydet"}
+          {busy ? "Kaydediliyor…" : id ? "Kaydet" : "Taslağı kaydet"}
         </button>
       </form>
     </section>
@@ -1036,6 +1048,7 @@ function ApplicationForm({ csrfToken, navigate, params }: PageContext) {
 function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
   const id = params.applicationId ?? "";
   const load = useLoad<Detail>("/applications/" + id);
+  const comparisons = useLoad<ApplicationFindings>("/applications/" + id + "/findings");
   const documentLoad = useLoad<ApplicationDocuments>("/applications/" + id + "/documents");
   const rawDetailDocs = documentLoad.data?.items ?? [];
   const docFindings = useDocumentFindings(rawDetailDocs);
@@ -1230,6 +1243,19 @@ function ApplicationDetail({ csrfToken, navigate, params }: PageContext) {
               )}
             </section>
           )}
+
+          {comparisons.data?.documentDifferences.length ? (
+            <section aria-label="Başvuru ve belge farkları" className="space-y-2 rounded-xl border border-warning-border bg-warning-background p-4 text-foreground">
+              {comparisons.data.documentDifferences.map((difference, index) => {
+                const labels = { companyName: "firma adı", internshipStart: "başlangıç tarihi", internshipEnd: "bitiş tarihi", studentName: "ad soyad", studentNumber: "öğrenci numarası" };
+                return <div key={`${difference.documentVersionId}:${difference.field}:${index}`} className="text-sm">
+                  <p>Başvurudaki {labels[difference.field]} ({difference.applicationValue}) belgedekiyle ({difference.documentValue}) aynı değil. Gönderebilirsin, komisyon bu farkı görür.</p>
+                  {(difference.field === "companyName" || difference.field === "internshipStart" || difference.field === "internshipEnd") && editable(app.status) && <Link className="mt-2" to={`/basvurular/${encodeURIComponent(id)}/duzenle`} navigate={navigate}>Bilgileri düzelt</Link>}
+                  {(difference.field === "studentName" || difference.field === "studentNumber") && <p className="mt-1 font-medium">Doğru belgeyi yüklediğinden emin ol.</p>}
+                </div>;
+              })}
+            </section>
+          ) : null}
 
           <section className="space-y-4" aria-labelledby="documents-heading">
             <div>

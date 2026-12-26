@@ -9,6 +9,14 @@ export {
   systemTechnicalErrorFinding,
 } from "./ek1-ai-rules.js";
 export {
+  compareApplicationToDocument,
+  safeDocumentComparisonValues,
+  type DocumentComparisonField,
+  type DocumentComparisonValues,
+  type DocumentDifference,
+  type DocumentSuggestion,
+} from "./application-comparison.js";
+export {
   EXTRACTABLE_FIELD_KEYS,
   EXTRACTABLE_M_FIELD_KEYS,
   EXTRACTABLE_RULE_VALUE_KEYS,

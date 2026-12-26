@@ -60,6 +60,14 @@ export const ApplicationFindingsResponseSchema = Type.Object({ applicationId: Uu
   allDocumentsAnalyzed: Type.Boolean(), documents: Type.Array(ApplicationAnalysisDocumentSchema), canSubmit: Type.Boolean(),
   blockingIssues: Type.Array(ApplicationFindingSchema), aiWarnings: Type.Array(ApplicationFindingSchema),
   uncertainItems: Type.Array(ApplicationFindingSchema), technicalErrors: Type.Array(ApplicationFindingSchema),
+  documentDifferences: Type.Array(Type.Object({
+    field: Type.Union([Type.Literal("companyName"), Type.Literal("internshipStart"), Type.Literal("internshipEnd"), Type.Literal("studentName"), Type.Literal("studentNumber")]),
+    applicationValue: Type.String(), documentValue: Type.String(), documentVersionId: Uuid,
+  }, { additionalProperties: false })),
+  documentSuggestions: Type.Array(Type.Object({
+    field: Type.Union([Type.Literal("companyName"), Type.Literal("internshipStart"), Type.Literal("internshipEnd")]),
+    value: Type.String(),
+  }, { additionalProperties: false })),
   aiExecutionSummary: Type.Array(AiExecutionSchema) }, { additionalProperties: false });
 export const AnalysisJobStartBodySchema = Type.Object({ forceRerun: Type.Optional(Type.Boolean()), reason: Type.Optional(Type.Union([Type.Literal("retry_after_error"), Type.Literal("model_profile_change")])) }, { additionalProperties: false });
 export const AnalysisJobStartResponseSchema = Type.Object({ jobId: Type.Union([Type.String(), Type.Null()]), analysisRunId: Uuid, runNumber: Type.Integer({ minimum: 1 }), documentVersionId: Uuid, status: Type.Union([Type.Literal("queued"), Type.Literal("running"), Type.Literal("failed")]), ruleSetVersionId: Uuid, analysisProfileVersion: Type.Integer({ minimum: 1 }), triggerKind: Type.String(), reused: Type.Boolean(), aiExecution: AiExecutionSchema }, { additionalProperties: false });

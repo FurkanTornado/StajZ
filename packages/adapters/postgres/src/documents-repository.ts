@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { documentAnalysisExecution, readAppAiConfig } from "@stajz/adapter-ai";
 import type { AiExecution, DocumentType, Finding } from "@stajz/contracts";
-import type { DocumentRepository, DocumentTransaction, DocumentTypePolicy, DocumentVersionRecord } from "@stajz/documents";
+import type { DocumentComparisonValues, DocumentRepository, DocumentTransaction, DocumentTypePolicy, DocumentVersionRecord } from "@stajz/documents";
 import { DocumentFailure } from "@stajz/documents";
 import type { DocumentStoragePort } from "@stajz/adapter-documents";
 
@@ -136,17 +136,23 @@ export class PostgresDocumentsRepository implements DocumentRepository {
   async findingsForApplication(applicationId: string): Promise<any | null> {
     const { rows } = await this.pool.query(`SELECT a.id AS application_id,a.rule_set_version_id,a.policy_version_id,a.status AS application_status,
       a.company_draft,a.planned_start_date::text AS planned_start_date,a.planned_end_date::text AS planned_end_date,
+      u.display_name AS student_name,sp.student_number,
       d.id AS document_id,d.application_document_type,d.current_version_id,dv.is_current,
       terminal.id AS terminal_run_id,terminal.rule_set_version_id AS terminal_rule_set_version_id,terminal.status AS terminal_status,
       terminal.ai_execution AS terminal_ai_execution,terminal.error_summary AS terminal_error_summary,
+      comparison.id AS comparison_run_id,comparison.document_comparison_values,
       active.id AS active_run_id,active.background_job_id AS active_job_id,active.status AS active_status,
       f.id AS finding_id,f.rule_id,f.status AS finding_status,f.source_type,f.blocks_submission,f.requires_human_review,
       f.ai_execution AS finding_ai_execution,f.expected,f.observed,f.explanation,el.location_json
       FROM internship_applications a
+      JOIN users u ON u.id=a.student_id JOIN student_profiles sp ON sp.user_id=a.student_id
       LEFT JOIN documents d ON d.application_id=a.id
       LEFT JOIN document_versions dv ON dv.id=d.current_version_id AND dv.is_current
       LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id AND ax.status IN ('completed','failed','cancelled') ORDER BY ax.run_number DESC LIMIT 1) terminal ON true
       LEFT JOIN LATERAL (SELECT * FROM analysis_runs ax WHERE ax.document_version_id=dv.id AND ax.status IN ('queued','running') ORDER BY ax.run_number DESC LIMIT 1) active ON true
+      LEFT JOIN LATERAL (SELECT ax.id,ax.document_comparison_values FROM analysis_runs ax
+        WHERE d.application_document_type='EK-1' AND ax.document_version_id=dv.id AND ax.status='completed'
+        ORDER BY ax.run_number DESC LIMIT 1) comparison ON true
       LEFT JOIN findings f ON f.analysis_run_id=terminal.id
       LEFT JOIN evidence_locations el ON el.id=f.evidence_location_id
       WHERE a.id=$1 ORDER BY d.application_document_type,f.rule_id`, [applicationId]);
@@ -155,9 +161,13 @@ export class PostgresDocumentsRepository implements DocumentRepository {
     const documents = new Map<string, any>();
     const findings: any[] = [];
     const executions = new Map<string, AiExecution>();
+    const documentComparisons = new Map<string, { documentVersionId: string; values: DocumentComparisonValues }>();
     for (const row of rows) {
       if (!row.document_id || !row.version_id && !row.current_version_id) continue;
       const documentVersionId = row.current_version_id as string;
+      if (row.comparison_run_id && row.document_comparison_values) {
+        documentComparisons.set(row.document_id, { documentVersionId, values: row.document_comparison_values as DocumentComparisonValues });
+      }
       if (!documents.has(row.document_id)) documents.set(row.document_id, {
         documentId: row.document_id, documentVersionId,
         ...(row.terminal_run_id ? { latestAnalysisRunId: row.terminal_run_id } : {}),
@@ -180,7 +190,8 @@ export class PostgresDocumentsRepository implements DocumentRepository {
     return { application: { id: application.application_id, ruleSetVersionId: application.rule_set_version_id,
       policyVersionId: application.policy_version_id, status: application.application_status,
       company: application.company_draft, plannedStartDate: application.planned_start_date,
-      plannedEndDate: application.planned_end_date }, documents: [...documents.values()], findings,
+      plannedEndDate: application.planned_end_date, studentName: application.student_name, studentNumber: application.student_number },
+      documentComparisons: [...documentComparisons.values()], documents: [...documents.values()], findings,
       allDocumentsAnalyzed: documents.size > 0 && !hasDocumentWithoutVersion && [...documents.values()].every(item => terminal.has(item.analysisStatus)),
       aiExecutionSummary: [...executions.values()] };
   }
@@ -202,7 +213,8 @@ export class PostgresDocumentsRepository implements DocumentRepository {
       WHERE id=$1 AND status IN ('queued','running') RETURNING started_at::text AS attempt`, [runId,jobId]);
     return result.rows[0]?.attempt ?? null;
   }
-  async completeAnalysis(runId: string, findings: readonly Finding[], requiresHumanReview: boolean, attempt?: string, aiExecution?: AiExecution): Promise<void> {
+  async completeAnalysis(runId: string, findings: readonly Finding[], requiresHumanReview: boolean, attempt?: string, aiExecution?: AiExecution,
+    documentComparisonValues?: DocumentComparisonValues): Promise<void> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -222,7 +234,7 @@ export class PostgresDocumentsRepository implements DocumentRepository {
       const findingExecution = findings.find((finding) => finding.aiExecution !== undefined)?.aiExecution;
       const shouldUpdateExecution = aiExecution !== undefined || findingExecution !== undefined;
       const actualExecution = aiExecution ?? findingExecution;
-      await client.query("UPDATE analysis_runs SET status='completed',is_active=false,is_latest_for_version=true,requires_human_review=$2,ai_execution=CASE WHEN $3 THEN $4::jsonb ELSE ai_execution END,completed_at=now(),error_summary=NULL WHERE id=$1", [runId,requiresHumanReview,shouldUpdateExecution,actualExecution === undefined ? null : JSON.stringify(actualExecution)]);
+      await client.query("UPDATE analysis_runs SET status='completed',is_active=false,is_latest_for_version=true,requires_human_review=$2,ai_execution=CASE WHEN $3 THEN $4::jsonb ELSE ai_execution END,document_comparison_values=$5::jsonb,completed_at=now(),error_summary=NULL WHERE id=$1", [runId,requiresHumanReview,shouldUpdateExecution,actualExecution === undefined ? null : JSON.stringify(actualExecution),documentComparisonValues === undefined ? null : JSON.stringify(documentComparisonValues)]);
       await client.query("COMMIT");
     } catch (error) { await client.query("ROLLBACK"); throw error; }
     finally { client.release(); }

@@ -55,6 +55,9 @@ type Detail = {
   departmentId: string;
   documentsSummary: Array<{ documentId: string; currentVersionId: string; applicationDocumentType: string }>;
 };
+type ApplicationFindings = {
+  documentDifferences: Array<{ field: "companyName" | "internshipStart" | "internshipEnd" | "studentName" | "studentNumber"; applicationValue: string; documentValue: string; documentVersionId: string }>;
+};
 type Decision = {
   decisionId: string;
   decisionType: string;
@@ -411,6 +414,7 @@ function Queue({ navigate }: PageContext) {
 function Review({ params, csrfToken, navigate }: PageContext) {
   const id = params.applicationId ?? "";
   const [detail, setDetail] = useState<Detail | null>(null);
+  const [findings, setFindings] = useState<ApplicationFindings | null>(null);
   const [departments, setDepartments] = useState<Array<{ id: string; name: string }>>([]);
   const [decisions, setDecisions] = useState<Decision[]>([]);
   const [events, setEvents] = useState<Event[]>([]);
@@ -432,12 +436,14 @@ function Review({ params, csrfToken, navigate }: PageContext) {
   }, []);
 
   async function load() {
-    const [d, h, e] = await Promise.all([
+    const [d, f, h, e] = await Promise.all([
       api<Detail>("/applications/" + id),
+      api<ApplicationFindings>("/applications/" + id + "/findings"),
       api<{ items: Decision[] }>("/commission/applications/" + id + "/decisions"),
       api<{ items: Event[] }>("/applications/" + id + "/events"),
     ]);
     setDetail(d);
+    setFindings(f);
     setDecisions(h.items);
     setEvents(e.items);
     setKind(old => commissionFormState(d.status, old, [], []).kind);
@@ -548,6 +554,16 @@ function Review({ params, csrfToken, navigate }: PageContext) {
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1.25fr)_minmax(20rem,1fr)]">
         <section id="karar" className="space-y-4 rounded-xl border border-border bg-background p-4 sm:p-5">
           <h2 className="text-lg font-semibold text-foreground">Komisyon kararı</h2>
+          {findings?.documentDifferences.length ? (
+            <section aria-label="Başvuru ve belge farkları" className="space-y-2 rounded-lg border border-warning-border bg-warning-background p-3 text-foreground">
+              {findings.documentDifferences.map((difference, index) => {
+                const fieldLabels = { companyName: "firma adı", internshipStart: "başlangıç tarihi", internshipEnd: "bitiş tarihi", studentName: "ad soyad", studentNumber: "öğrenci numarası" };
+                return <p key={`${difference.documentVersionId}:${difference.field}:${index}`} className="text-sm">
+                  Başvurudaki {fieldLabels[difference.field]} ({difference.applicationValue}) belgedekiyle ({difference.documentValue}) aynı değil.
+                </p>;
+              })}
+            </section>
+          ) : null}
           {canCancel ? (
             <form className="space-y-3.5" onSubmit={e => void submit(e)}>
               <fieldset className="flex flex-wrap gap-2">

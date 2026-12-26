@@ -305,6 +305,75 @@ suite.sequential("belge API ve PostgreSQL", () => {
       recommendedAction: expect.stringContaining("teknik bir sorun") }]);
   }));
 
+  it("EK-1 değerlerini analizle birlikte saklar, okuma anında karşılaştırır ve yalnız güncel sürümün sonucunu döndürür", async () => withHarness(async h => {
+    const profile = (await h.app.inject({ method: "GET", url: "/api/v1/students/me/profile", headers: h.headers(h.student) })).json();
+    const before = (await h.app.inject({ method: "GET", url: `/api/v1/applications/${h.applicationId}/findings`, headers: h.headers(h.student) })).json();
+    expect(before.documentDifferences).toEqual([]);
+    expect(before.documentSuggestions).toEqual([]);
+
+    const detail = (await h.app.inject({ method: "GET", url: `/api/v1/applications/${h.applicationId}`, headers: h.headers(h.student) })).json();
+    const edited = await h.app.inject({ method: "PATCH", url: `/api/v1/applications/${h.applicationId}`, headers: h.headers(h.student), payload: {
+      expectedVersion: detail.version, companyDraft: { name: "Başvuru Firma A.Ş." }, plannedStartDate: "2027-07-01", plannedEndDate: "2027-08-01",
+    } });
+    expect(edited.statusCode).toBe(200);
+
+    const rerun = await h.app.inject({ method: "POST", url: `/api/v1/document-versions/${h.versionId}/analysis-jobs`,
+      headers: h.headers(h.student, randomUUID()), payload: { forceRerun: true, reason: "retry_after_error" } });
+    expect(rerun.statusCode).toBe(202);
+    const savedValues = {
+      companyName: "Belgedeki Firma Limited Şirketi",
+      internshipStart: "05.07.2027",
+      internshipEnd: "02.08.2027",
+      studentName: "Başka Sentetik Öğrenci",
+      studentNumber: "999999999999",
+    };
+    await h.docs.completeAnalysis(rerun.json().analysisRunId, [], false, undefined, undefined, savedValues);
+    const stored = (await h.db.pool.query("SELECT document_comparison_values FROM analysis_runs WHERE id=$1", [rerun.json().analysisRunId])).rows[0];
+    expect(stored.document_comparison_values).toEqual(savedValues);
+
+    const mismatch = await h.app.inject({ method: "GET", url: `/api/v1/applications/${h.applicationId}/findings`, headers: h.headers(h.student) });
+    expect(mismatch.statusCode).toBe(200);
+    expect(mismatch.json().documentDifferences.map((item: { field: string }) => item.field)).toEqual([
+      "companyName", "internshipStart", "internshipEnd", "studentName", "studentNumber",
+    ]);
+    expect(mismatch.json().documentSuggestions).toEqual([
+      { field: "companyName", value: savedValues.companyName },
+      { field: "internshipStart", value: "2027-07-05" },
+      { field: "internshipEnd", value: "2027-08-02" },
+    ]);
+    expect(mismatch.json().canSubmit).toBe(before.canSubmit);
+    expect(mismatch.json().blockingIssues).toEqual(before.blockingIssues);
+    expect(mismatch.json().aiWarnings).toEqual(before.aiWarnings);
+    expect(mismatch.json().uncertainItems).toEqual(before.uncertainItems);
+    expect(mismatch.json().technicalErrors).toEqual(before.technicalErrors);
+    expect((await h.app.inject({ method: "GET", url: `/api/v1/applications/${h.applicationId}/findings`, headers: h.headers(h.otherStudent) })).statusCode).toBe(404);
+    expect((await h.app.inject({ method: "GET", url: `/api/v1/applications/${h.applicationId}/findings`, headers: h.headers(h.otherCommission) })).statusCode).toBe(404);
+    expect((await h.app.inject({ method: "GET", url: `/api/v1/applications/${h.applicationId}/findings`, headers: h.headers(h.admin) })).statusCode).toBe(403);
+
+    const current = (await h.app.inject({ method: "GET", url: `/api/v1/applications/${h.applicationId}`, headers: h.headers(h.student) })).json();
+    const corrected = await h.app.inject({ method: "PATCH", url: `/api/v1/applications/${h.applicationId}`, headers: h.headers(h.student), payload: {
+      expectedVersion: current.version, companyDraft: { name: savedValues.companyName }, plannedStartDate: "2027-07-05", plannedEndDate: "2027-08-02",
+    } });
+    expect(corrected.statusCode).toBe(200);
+    const matched = await h.app.inject({ method: "GET", url: `/api/v1/applications/${h.applicationId}/findings`, headers: h.headers(h.student) });
+    expect(matched.json().documentDifferences.map((item: { field: string }) => item.field)).toEqual(["studentName", "studentNumber"]);
+    expect(matched.json().documentSuggestions).toEqual([]);
+
+    const replacement = await h.uploadFile("EK-1", "ek1-next.pdf", "application/pdf",
+      buildSyntheticPdf({ pages: [[{ text: "Yeni sentetik sürüm", x: 40, y: 700 }]] }), h.documentId);
+    const replacementValues = { ...savedValues, companyName: "Başka Firma", studentName: profile.fullName, studentNumber: profile.studentNumber };
+    await h.docs.completeAnalysis(replacement.json().analysisRunId, [], false, undefined, undefined, replacementValues);
+    const newest = await h.app.inject({ method: "GET", url: `/api/v1/applications/${h.applicationId}/findings`, headers: h.headers(h.student) });
+    expect(newest.json().documentDifferences).toEqual([
+      expect.objectContaining({ field: "companyName", documentValue: "Başka Firma", documentVersionId: replacement.json().versionId }),
+    ]);
+    const newestDetail = (await h.app.inject({ method: "GET", url: `/api/v1/applications/${h.applicationId}`, headers: h.headers(h.student) })).json();
+    const submitted = await h.app.inject({ method: "POST", url: `/api/v1/applications/${h.applicationId}/submit`,
+      headers: h.headers(h.student, randomUUID()), payload: { expectedVersion: newestDetail.version, acknowledgeAiWarnings: true } });
+    expect([200, 202]).toContain(submitted.statusCode);
+    expect(submitted.json().status).toBe("GONDERILDI");
+  }));
+
   it("yönetici bilgi belgesi rolünü erken denetler ve kayıtları tek transaction'da oluşturur", async () => withHarness(async h => {
     const unauthorized = await h.app.inject({ method: "POST", url: "/api/v1/admin/knowledge/documents",
       headers: { ...h.headers(h.student), "content-type": "multipart/form-data; boundary=unparsed-denied" }, payload: Buffer.from("must not be parsed") });

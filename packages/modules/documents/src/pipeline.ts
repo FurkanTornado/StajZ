@@ -50,6 +50,7 @@ import {
   type FieldExtractionResult,
 } from "./field-extractor.js";
 import { applyPdfImageDecisions } from "./pdf-image-rules.js";
+import { safeDocumentComparisonValues, type DocumentComparisonValues } from "./application-comparison.js";
 
 export interface VerificationAiConfig {
   readonly disabled?: boolean;
@@ -118,6 +119,7 @@ export type VerifyDocumentResult =
       readonly conflicts: readonly FieldConflict[];
       readonly uncertainCells: readonly UncertainCellInfo[];
       readonly securityNotes: readonly DocumentSecurityNote[];
+      readonly comparisonValues: DocumentComparisonValues;
       readonly summary: VerificationSummary;
     };
 
@@ -565,6 +567,7 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
         conflicts: [],
         uncertainCells: readResult.uncertainCells,
         securityNotes: readResult.securityNotes,
+        comparisonValues: {},
         summary: summarize(findings),
       };
     }
@@ -610,6 +613,7 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
           conflicts: [],
           uncertainCells: readResult.uncertainCells,
           securityNotes: readResult.securityNotes,
+          comparisonValues: {},
           summary: summarize(findings),
         };
       }
@@ -677,6 +681,7 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
         conflicts: [],
         uncertainCells: readResult.uncertainCells,
         securityNotes: readResult.securityNotes,
+        comparisonValues: {},
         summary: summarize(findings),
       };
     }
@@ -777,6 +782,7 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
       conflicts: fieldExtraction.conflicts,
       uncertainCells: readResult.uncertainCells,
       securityNotes: readResult.securityNotes,
+      comparisonValues: {},
       summary: summarize(validated),
     };
   }
@@ -886,6 +892,11 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
     conflicts: fieldExtraction.conflicts,
     uncertainCells: readResult.uncertainCells,
     securityNotes: readResult.securityNotes,
+    comparisonValues: safeDocumentComparisonValues(
+      fieldExtraction.values as Partial<Record<keyof DocumentComparisonValues, string>>,
+      fieldExtraction.uncertainFields,
+      fieldExtraction.conflicts,
+    ),
     summary: summarize(allFindings),
   };
 }
