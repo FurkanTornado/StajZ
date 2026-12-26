@@ -10,6 +10,7 @@ import type { PageContext } from "../../routing.js";
 import { buildQuery, requestJson } from "./api.js";
 import { ErrorNotice, PageBanner, selectClassName, StatusBadge, StatusNotice } from "./components.js";
 import { docTypeLabel, formatIsoDate, verificationLabel } from "./labels.js";
+import { internshipPageUrl, officialDocuments } from "./officialDocuments.js";
 
 export function PublicKnowledgePage({ context }: { context: PageContext }) {
   const [departments, setDepartments] = useState<DepartmentSummary[]>([]);
@@ -23,6 +24,7 @@ export function PublicKnowledgePage({ context }: { context: PageContext }) {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
+  const [openPdf, setOpenPdf] = useState<(typeof officialDocuments)[number] | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -78,6 +80,51 @@ export function PublicKnowledgePage({ context }: { context: PageContext }) {
           </Button>
         }
       />
+
+      <section aria-labelledby="official-documents-title" className="space-y-4">
+        <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <h2 id="official-documents-title" className="text-xl font-semibold">Resmî staj belgeleri</h2>
+            <p className="text-sm text-muted-foreground">Balıkesir Üniversitesi Bilgisayar Mühendisliği · Belgeler üniversitenin sitesinden açılır.</p>
+          </div>
+          <a href={internshipPageUrl} target="_blank" rel="noopener noreferrer" className="min-h-11 inline-flex items-center text-sm font-semibold underline">Bölümün staj sayfası <span className="sr-only">(yeni sekmede açılır)</span></a>
+        </div>
+        <div className="grid gap-4 md:grid-cols-2">
+          {officialDocuments.filter((doc) => doc.featured).map((doc) => (
+            <Card key={doc.title} className="p-5">
+              <h3 className="text-lg font-semibold">{doc.title}</h3>
+              <p className="mt-1 text-sm text-muted-foreground">{doc.kind}</p>
+              <div className="mt-4 flex flex-wrap gap-3">
+                <button type="button" className="min-h-11 rounded-lg bg-primary px-4 text-sm font-semibold text-primary-foreground" onClick={() => setOpenPdf(openPdf?.title === doc.title ? null : doc)}>
+                  <span className="md:hidden">Belgeyi aç</span><span className="hidden md:inline">Burada oku</span>
+                </button>
+                <a href={doc.url} target="_blank" rel="noopener noreferrer" className="min-h-11 inline-flex items-center text-sm font-semibold underline">Yeni sekmede aç <span className="sr-only">(yeni sekmede açılır)</span></a>
+              </div>
+            </Card>
+          ))}
+        </div>
+        {openPdf && <div className="hidden space-y-3 md:block">
+          <div className="flex items-center justify-between gap-3"><h3 className="font-semibold">{openPdf.title}</h3><Button variant="outline" onClick={() => setOpenPdf(null)}>Kapat</Button></div>
+          <iframe title={`${openPdf.title} görüntüleyici`} src={openPdf.url} className="h-[min(75vh,900px)] w-full rounded-xl border border-border" />
+          <a href={openPdf.url} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold underline">Açılmazsa yeni sekmede aç <span className="sr-only">(yeni sekmede açılır)</span></a>
+        </div>}
+        {(["Başvuru", "Ücretli staj", "Staj sonrası"] as const).map((group) => (
+          <section key={group} aria-labelledby={`official-${group}`} className="space-y-2">
+            <h3 id={`official-${group}`} className="text-lg font-semibold">{group}</h3>
+            <div className="divide-y rounded-xl border border-border bg-background px-4">
+              {officialDocuments.filter((doc) => doc.group === group).map((doc) => {
+                const form = doc.url === "https://kalite.balikesir.edu.tr/formlar";
+                return <div key={doc.title} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">
+                  <div><p className="font-medium">{doc.title}</p><p className="text-sm text-muted-foreground">{doc.kind}{doc.formCode ? ` · ${doc.formCode}` : ""}</p></div>
+                  <a href={doc.url} target="_blank" rel="noopener noreferrer" className="min-h-11 inline-flex items-center text-sm font-semibold underline">{form ? "Form sayfasını aç" : doc.format === "PDF" ? "Aç" : "İndir"}<span className="sr-only"> (yeni sekmede açılır)</span></a>
+                </div>;
+              })}
+            </div>
+          </section>
+        ))}
+      </section>
+
+      <h2 className="text-xl font-semibold">Duyurular ve diğer içerikler</h2>
 
       <Card className="p-5">
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">

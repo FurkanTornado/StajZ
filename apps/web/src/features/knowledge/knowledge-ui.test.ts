@@ -3,8 +3,16 @@ import { describe, expect, it } from "vitest";
 import { canOpen } from "../../routing.js";
 import { IdempotencyKeyStore } from "./api.js";
 import { knowledgeRoutes } from "./routes.js";
+import { officialDocuments, internshipPageUrl } from "./officialDocuments.js";
 
 describe("knowledge web routes and UI constraints", () => {
+  it("keeps the ten official internship documents on Balıkesir University domains", () => {
+    expect(officialDocuments).toHaveLength(10);
+    for (const url of [...officialDocuments.map((document) => document.url), internshipPageUrl]) {
+      expect(new URL(url).hostname).toMatch(/(^|\.)balikesir\.edu\.tr$/);
+    }
+  });
+
   it("never defines root '/' and exposes concise role-appropriate nav labels", () => {
     expect(knowledgeRoutes.some((route) => route.path === "/")).toBe(false);
 
