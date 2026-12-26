@@ -171,7 +171,7 @@ function PdfPageCanvas({
                   aria-label={ariaLabel}
                   onClick={() => onActivateGroup(group)}
                   className={
-                    "marker-hit-area pointer-events-auto absolute cursor-pointer rounded-xs border-2 text-left focus-visible:z-20 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-ring " +
+                    "marker-hit-area pointer-events-auto absolute cursor-pointer text-left focus-visible:z-20 focus-visible:outline-3 focus-visible:outline-offset-2 focus-visible:outline-ring " +
                     (isSelected ? "z-10" : "z-0") +
                     (reducedMotion ? "" : " transition-shadow duration-150")
                   }
@@ -180,17 +180,16 @@ function PdfPageCanvas({
                     top: `${box.topPercent}%`,
                     width: `${box.widthPercent}%`,
                     height: `${box.heightPercent}%`,
-                    outlineOffset: "3px",
+                    border: "none",
+                    borderRadius: "2px",
                     ...(isSelected ? toneStyles.activeMarkerStyle : toneStyles.markerStyle),
-                    borderWidth: 0,
-                    outlineStyle: "solid",
-                    outlineWidth: "2px",
-                    outlineColor: (isSelected ? toneStyles.activeMarkerStyle : toneStyles.markerStyle).borderColor,
                   }}
+                  data-marker-badge-side="right"
                 >
                   {count > 1 && (
                     <span
-                      className="absolute -top-3 -right-1 rounded-full border px-1.5 py-0.5 text-[13px] leading-none font-bold"
+                      data-marker-badge="true"
+                      className="marker-count-badge rounded-full border px-1 py-0.5 text-[11px] leading-none font-bold"
                       style={toneStyles.badgeStyle}
                     >
                       {count}

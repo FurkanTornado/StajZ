@@ -11,6 +11,22 @@
   color: var(--foreground);
   background: var(--background);
   font-optical-sizing: auto;
+
+  --document-marker-blocking-fill: rgb(248 113 113 / .38);
+  --document-marker-blocking-fill-active: rgb(248 113 113 / .55);
+  --document-marker-blocking-outline: #b42318;
+  --document-marker-review-fill: rgb(255 214 79 / .38);
+  --document-marker-review-fill-active: rgb(255 214 79 / .55);
+  --document-marker-review-outline: #b7791f;
+  --document-marker-pass-fill: rgb(134 239 172 / .38);
+  --document-marker-pass-fill-active: rgb(134 239 172 / .55);
+  --document-marker-pass-outline: #15803d;
+  --document-marker-technical-fill: rgb(148 163 184 / .28);
+  --document-marker-technical-fill-active: rgb(148 163 184 / .45);
+  --document-marker-technical-outline: #475569;
+  --document-marker-neutral-fill: rgb(203 213 225 / .24);
+  --document-marker-neutral-fill-active: rgb(203 213 225 / .4);
+  --document-marker-neutral-outline: #64748b;
 }
 
 @layer base {
@@ -36,4 +52,18 @@
   content: "";
   position: absolute;
   inset: calc(-1 * var(--marker-hit-y, 0px)) calc(-1 * var(--marker-hit-x, 0px));
+}
+
+.marker-count-badge {
+  position: absolute;
+  top: 50%;
+  left: calc(100% + 8px);
+  transform: translateY(-50%);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+[data-marker-badge-side="left"] .marker-count-badge {
+  right: calc(100% + 8px);
+  left: auto;
 }

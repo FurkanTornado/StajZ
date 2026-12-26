@@ -614,7 +614,7 @@ function rule26(input: RuleInput, context: RuleContext): Finding {
     return result("EK1-26", input, context, "issue", "Staj aralığı takvimde izin verilen pencerenin dışında.", `${window.start}–${window.end ?? "?"}`, `${internshipStart}–${internshipEnd}`, rangeLoc);
   }
   if (windowEnd === undefined) {
-    return result("EK1-26", input, context, "uncertain", "Takvim penceresinin bitişi yayımlanmamış.", "Tam akademik takvim penceresi", `${internshipStart}–${internshipEnd}`, rangeLoc);
+    return result("EK1-26", input, context, "uncertain", `${year} yaz stajı için son tarih henüz yayımlanmadı; komisyon kontrol edecek.`, "Tam akademik takvim penceresi", `${internshipStart}–${internshipEnd}`, rangeLoc);
   }
 
   const holidays = new Set(context.holidays.map(parseDate).filter((day): day is number => day !== undefined));
