@@ -442,4 +442,24 @@ describe("document adapter readers", () => {
     await expect(readDocument(traversalHeaderDocx, { id: "docx-hdr-trav", type: "docx", version: 1 }))
       .rejects.toMatchObject({ reason: "invalid_path" });
   });
+
+  it("splits tight label/value column gaps when font height changes while keeping same-font words merged", async () => {
+    const pdf = buildSyntheticPdf({
+      pages: [
+        [
+          // Same font (10pt) with ~8pt justified gap should stay one segment
+          { text: "E-Posta", x: 280, y: 500, fontSize: 10 },
+          { text: "Adresi", x: 324, y: 500, fontSize: 10 },
+          // Font change (10pt -> 12pt) with ~11pt cell gap should split into a separate segment
+          { text: "deneme@example.com", x: 363, y: 500, fontSize: 12 },
+        ],
+      ],
+    });
+    const res = await readDocument(pdf, { id: "pdf-font-gap", type: "pdf", version: 1 });
+    expect(res.preview.kind).toBe("pdf");
+    if (res.preview.kind === "pdf") {
+      const texts = res.preview.pages[0]?.segments.map((s) => s.text);
+      expect(texts).toEqual(["E-Posta Adresi", "deneme@example.com"]);
+    }
+  });
 });

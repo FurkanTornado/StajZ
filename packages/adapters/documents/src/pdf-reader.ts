@@ -102,7 +102,13 @@ function groupSpansIntoLines(spans: readonly PositionedSpan[], page: number, pag
 
     for (const span of line) {
       // Split distinct table columns into separate segments so adjacent labels and values keep their own regions.
-      const columnGapThreshold = Math.max(Math.max(prevHeight, span.height) * 1.2, 12);
+      // When font height changes (e.g. label vs value cell), table cell padding can be slightly tighter than 1.2em.
+      const maxH = Math.max(prevHeight, span.height);
+      const minH = Math.min(prevHeight, span.height);
+      const heightChanged = prevX1 !== undefined && minH > 0 && (maxH - minH) / minH >= 0.08;
+      const columnGapThreshold = heightChanged
+        ? Math.max(minH * 0.9, 9)
+        : Math.max(maxH * 1.2, 12);
       if (prevX1 !== undefined && span.x0 - prevX1 > columnGapThreshold) {
         flushSegment();
       } else if (prevX1 !== undefined && span.x0 - prevX1 > 2 && !combined.endsWith(" ") && !span.text.startsWith(" ")) {

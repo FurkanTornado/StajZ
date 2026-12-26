@@ -183,7 +183,7 @@ function pdfStringLiteral(text: string): string {
 }
 
 export function buildSyntheticPdf(options: {
-  readonly pages: readonly (readonly { readonly text: string; readonly x: number; readonly y: number }[])[];
+  readonly pages: readonly (readonly { readonly text: string; readonly x: number; readonly y: number; readonly fontSize?: number }[])[];
   readonly withJsAction?: boolean;
 }): Uint8Array {
   const objects: string[] = [];
@@ -195,7 +195,7 @@ export function buildSyntheticPdf(options: {
   objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
 
   for (const pageLines of options.pages) {
-    const ops = pageLines.map((line) => `BT /F1 12 Tf ${line.x} ${line.y} Td ${pdfStringLiteral(line.text)} Tj ET`).join("\n");
+    const ops = pageLines.map((line) => `BT /F1 ${line.fontSize ?? 12} Tf ${line.x} ${line.y} Td ${pdfStringLiteral(line.text)} Tj ET`).join("\n");
     const streamObjNum = objects.length + 1;
     const streamBytes = Buffer.byteLength(ops, "latin1");
     objects.push(`<< /Length ${streamBytes} >>\nstream\n${ops}\nendstream`);

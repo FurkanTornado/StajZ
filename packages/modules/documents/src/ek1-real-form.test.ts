@@ -1,5 +1,5 @@
 import { readDocument } from "@stajz/adapter-documents";
-import type { RuleContext } from "@stajz/rules";
+import { evaluateRule, type RuleContext, type RuleValues } from "@stajz/rules";
 import { describe, expect, it } from "vitest";
 import {
   buildSyntheticDocx,
@@ -820,5 +820,257 @@ describe("EK-1 real form extraction (DOCX and PDF layouts)", () => {
     expect(ext.values.formRevisionDate).toBe("08.07.2026");
     expect(ext.values.formRevisionNo).toBe("01");
     expect(ext.values.formPageRef).toBe("1/1");
+  });
+
+  function evaluateExtractedKRules(
+    preview: ReturnType<typeof buildTurkishPdfPreview>,
+    docId: string,
+  ) {
+    const doc = { id: docId, type: "pdf" as const, version: 1 };
+    const ext = extractFieldsFromPreview(preview, doc);
+    const values: RuleValues = ext.uncertainFields.size > 0
+      ? {
+          ...ext.values,
+          uploadedAt: "2026-07-01",
+          uncertainFields: [...ext.uncertainFields] as NonNullable<RuleValues["uncertainFields"]>,
+        }
+      : {
+          ...ext.values,
+          uploadedAt: "2026-07-01",
+        };
+    const findings = new Map(
+      K_RULES.map((ruleId) => [ruleId, evaluateRule(ruleId, { document: doc, values }, referenceContext).status]),
+    );
+    return { ext, findings };
+  }
+
+  function buildWordExportLikePdfPreview(options: {
+    readonly studentPhoneLine?: string | null;
+    readonly companyNameLines?: readonly { text: string; y: number }[];
+    readonly companyActivityArea?: string;
+    readonly emailLines?: readonly { text: string; x?: number; y: number; w?: number; h?: number }[];
+    readonly declaredLabelLines?: readonly { text: string; x?: number; y: number; w?: number; h?: number }[];
+    readonly declaredValue?: string;
+    readonly declaredValueY?: number;
+  } = {}) {
+    const seg = (text: string, x: number, y: number, w = 0.18, h = 0.012) => ({
+      text,
+      location: { kind: "page_region" as const, page: 1, x, y, width: w, height: h },
+    });
+
+    const emailSegments = options.emailLines !== undefined
+      ? options.emailLines.map((l) => seg(l.text, l.x ?? 0.475, l.y, l.w ?? 0.25, l.h ?? 0.0143))
+      : [
+          seg("E-Posta Adresi /Telefon deneme.ogrenci@example.com", 0.475, 0.3392, 0.4564, 0.0143),
+          seg("No", 0.475, 0.3532, 0.0206, 0.0120),
+          ...(options.studentPhoneLine === null
+            ? []
+            : [seg(options.studentPhoneLine ?? "/ 0500 000 00 00", 0.677, 0.3558, 0.1366, 0.0143)]),
+        ];
+
+    const companyNameSegments = options.companyNameLines !== undefined
+      ? options.companyNameLines.map((l) => seg(l.text, 0.231, l.y, 0.22, 0.0143))
+      : [seg("Örnek Kurgu Yazılım", 0.231, 0.3868, 0.1769, 0.0143)];
+
+    const declaredLabelSegments = options.declaredLabelLines !== undefined
+      ? options.declaredLabelLines.map((l) => seg(l.text, l.x ?? 0.511, l.y, l.w ?? 0.18, l.h ?? 0.012))
+      : [
+          seg("Yapacağı Staj Türü ve Gün", 0.511, 0.4555, 0.1839, 0.0120),
+          seg("Sayısı", 0.511, 0.4692, 0.0411, 0.0120),
+        ];
+
+    return {
+      kind: "pdf" as const,
+      pageCount: 1,
+      hasEmbeddedText: true,
+      pages: [
+        {
+          page: 1,
+          segments: [
+            seg("ZORUNLU STAJ KABUL FORMU (Yaz stajı)", 0.234, 0.1026, 0.378, 0.0131),
+            seg("Doküman No", 0.671, 0.0430, 0.077, 0.0094),
+            seg("KDYS.FR.0296", 0.792, 0.0430, 0.089, 0.0094),
+            seg("İlk Yayın Tarihi", 0.671, 0.0624, 0.094, 0.0094),
+            seg("19.03.2025", 0.792, 0.0624, 0.060, 0.0094),
+            seg("Revizyon Tarihi", 0.671, 0.0798, 0.093, 0.0094),
+            seg("08.07.2026", 0.792, 0.0792, 0.060, 0.0094),
+            seg("Revizyon No", 0.671, 0.0975, 0.073, 0.0094),
+            seg("01", 0.792, 0.0975, 0.013, 0.0094),
+            seg("Sayfa No", 0.671, 0.1177, 0.052, 0.0094),
+            seg("1/1", 0.792, 0.1177, 0.017, 0.0094),
+            seg("EK-1", 0.875, 0.1562, 0.042, 0.0131),
+
+            seg("ÖĞRENCİNİN", 0.445, 0.2625, 0.111, 0.0120),
+            seg("T.C. Kimlik No/ Uyruğu", 0.069, 0.2768, 0.167, 0.0120),
+            seg("10000000146", 0.273, 0.2765, 0.111, 0.0143),
+            seg("Yok", 0.677, 0.2765, 0.035, 0.0143),
+            seg("Daha Önce kabul edilen", 0.486, 0.2873, 0.162, 0.0120),
+            seg("Adı Soyadı", 0.069, 0.2942, 0.076, 0.0120),
+            seg("Deneme Öğrenci", 0.273, 0.2939, 0.137, 0.0143),
+            seg("Staj Gün Sayıları Ve", 0.497, 0.3010, 0.140, 0.0120),
+            seg("Doğum Tarihi", 0.069, 0.3116, 0.096, 0.0120),
+            seg("01.01.2004", 0.273, 0.3113, 0.091, 0.0143),
+            seg("Türleri", 0.543, 0.3147, 0.047, 0.0120),
+            seg("(Gün-Ay-Yıl)", 0.069, 0.3253, 0.093, 0.0120),
+            seg("Öğrenci Numarası", 0.069, 0.3395, 0.124, 0.0120),
+            seg("202313709045", 0.273, 0.3392, 0.121, 0.0143),
+            ...emailSegments,
+
+            seg("STAJ YAPILAN YERİN", 0.410, 0.3729, 0.180, 0.0120),
+            seg("Yurtdışı Stajımı? (E/H)", 0.511, 0.3874, 0.125, 0.0094),
+            ...companyNameSegments,
+            seg("H", 0.757, 0.3868, 0.015, 0.0143),
+            seg("Adı", 0.069, 0.3968, 0.025, 0.0120),
+            seg("(E İse Öğrenci Kendi İmkanlarıyla SGK", 0.511, 0.3985, 0.217, 0.0094),
+            seg("Yaptırır)", 0.511, 0.4093, 0.047, 0.0094),
+            seg("Faaliyet Alanı", 0.069, 0.4222, 0.096, 0.0120),
+            seg(options.companyActivityArea ?? "Yazılım geliştirme", 0.231, 0.4202, 0.151, 0.0143),
+            seg("Staj Başlama Tarihi", 0.511, 0.4222, 0.134, 0.0120),
+            seg("03.08.2026", 0.757, 0.4202, 0.091, 0.0143),
+            seg("Telefon No", 0.069, 0.4396, 0.077, 0.0120),
+            seg("0266 000 00 00", 0.231, 0.4379, 0.126, 0.0143),
+            seg("Staj Bitiş Tarihi", 0.511, 0.4396, 0.107, 0.0120),
+            seg("28.08.2026", 0.757, 0.4379, 0.091, 0.0143),
+            seg("Faks No", 0.069, 0.4570, 0.057, 0.0120),
+            ...declaredLabelSegments,
+            seg(options.declaredValue ?? "Yaz stajı, 20 gün", 0.757, options.declaredValueY ?? 0.4552, 0.137, 0.0143),
+            seg("E-Posta Adresi", 0.069, 0.4778, 0.101, 0.0120),
+            seg("bilgi@ornekkurgu.example.com", 0.231, 0.4726, 0.262, 0.0143),
+            seg("Cumartesi günü Çalışılıyor mu? (E /", 0.511, 0.4971, 0.220, 0.0108),
+            seg("Çalışan Sayısı", 0.069, 0.5026, 0.096, 0.0120),
+            seg("50", 0.231, 0.4969, 0.020, 0.0143),
+            seg("H", 0.757, 0.4969, 0.015, 0.0143),
+            seg("H)", 0.511, 0.5094, 0.016, 0.0108),
+            seg("Mühendis Sayısı", 0.069, 0.5222, 0.113, 0.0120),
+            seg("2 (Bilgisayar Mühendisi)", 0.231, 0.5220, 0.203, 0.0143),
+            seg("E", 0.757, 0.5220, 0.012, 0.0143),
+            seg("Ücret Alıyor mu? (E / H) - (**)", 0.511, 0.5291, 0.216, 0.0120),
+            seg("(Alan belirtilmesi)", 0.069, 0.5359, 0.125, 0.0120),
+
+            seg("İŞVEREN VEYA YETKİLİNİN", 0.384, 0.5502, 0.234, 0.0120),
+            seg("Adı Soyadı", 0.062, 0.5658, 0.076, 0.0120),
+            seg("Örnek Yetkili", 0.203, 0.5644, 0.111, 0.0143),
+            seg("Görev Unvanı", 0.062, 0.5835, 0.100, 0.0120),
+            seg("Yazılım Müdürü", 0.203, 0.5818, 0.135, 0.0143),
+            seg("E-Posta adresi", 0.062, 0.6009, 0.097, 0.0120),
+            seg("yetkili@ornekkurgu.example.com", 0.203, 0.5992, 0.276, 0.0143),
+            seg("İmza / Kaşe", 0.648, 0.6009, 0.080, 0.0120),
+            seg("Telefon No", 0.062, 0.6183, 0.077, 0.0120),
+            seg("0500 000 00 01", 0.203, 0.6166, 0.126, 0.0143),
+
+            seg("ÖĞRENCİNİN ONAYI", 0.066, 0.6556, 0.171, 0.0120),
+            seg("BÖLÜM STAJ KOMİSYON YETKİLİSİ ONAYI", 0.500, 0.6556, 0.360, 0.0120),
+            seg("Tarih: 01.07.2026", 0.066, 0.7967, 0.121, 0.0120),
+            seg("İmza:", 0.321, 0.7967, 0.038, 0.0120),
+          ],
+        },
+      ],
+    };
+  }
+
+  it("reads Word-export PDF layout with merged label+email line, second-line phone, and vertically-offset company name", () => {
+    const { ext, findings } = evaluateExtractedKRules(buildWordExportLikePdfPreview(), "pdf-word-export");
+    expect(ext.conflicts).toEqual([]);
+    expect(ext.uncertainFields.size).toBe(0);
+    expect(ext.values.studentEmail).toBe("deneme.ogrenci@example.com");
+    expect(ext.values.studentPhone).toBe("0500 000 00 00");
+    expect(ext.values.companyName).toBe("Örnek Kurgu Yazılım");
+    expect(ext.values.abroadInternship).toBe("H");
+    expect(ext.values.activityArea).toBe("Yazılım geliştirme");
+    for (const ruleId of K_RULES) {
+      expect(findings.get(ruleId), ruleId).toBe("pass");
+    }
+  });
+
+  it("reports only the missing rule as issue when student phone or company name alone is blank in Word-export PDF layout", () => {
+    const noPhone = evaluateExtractedKRules(
+      buildWordExportLikePdfPreview({ studentPhoneLine: null }),
+      "pdf-no-phone",
+    );
+    expect(noPhone.ext.conflicts).toEqual([]);
+    expect(noPhone.ext.uncertainFields.size).toBe(0);
+    expect(noPhone.ext.values.studentEmail).toBe("deneme.ogrenci@example.com");
+    expect(noPhone.ext.values.studentPhone).toBe("");
+    for (const ruleId of K_RULES) {
+      expect(noPhone.findings.get(ruleId), `no-phone ${ruleId}`).toBe(ruleId === "EK1-04" ? "issue" : "pass");
+    }
+
+    const noCompany = evaluateExtractedKRules(
+      buildWordExportLikePdfPreview({ companyNameLines: [] }),
+      "pdf-no-company",
+    );
+    expect(noCompany.ext.conflicts).toEqual([]);
+    expect(noCompany.ext.uncertainFields.size).toBe(0);
+    expect(noCompany.ext.values.companyName).toBe("");
+    expect(noCompany.ext.values.abroadInternship).toBe("H");
+    expect(noCompany.ext.values.activityArea).toBe("Yazılım geliştirme");
+    for (const ruleId of K_RULES) {
+      expect(noCompany.findings.get(ruleId), `no-company ${ruleId}`).toBe(ruleId === "EK1-05" ? "issue" : "pass");
+    }
+  });
+
+  it("handles two-line company name, two-line student email/phone, 1/2/3-line labels, and marks ambiguous fragments uncertain", () => {
+    // 1. Clean 2-line wrapped company name inside the cell + 2-line email/phone without slash + 3-line non-ignored label
+    const wrapped = evaluateExtractedKRules(
+      buildWordExportLikePdfPreview({
+        companyNameLines: [
+          { text: "Örnek Uzun Kurgu Yazılım", y: 0.3868 },
+          { text: "Teknolojileri A.Ş.", y: 0.4020 },
+        ],
+        emailLines: [
+          { text: "E-Posta Adresi /", x: 0.475, y: 0.3392, w: 0.14, h: 0.012 },
+          { text: "Telefon No", x: 0.475, y: 0.3532, w: 0.09, h: 0.012 },
+          { text: "deneme.ogrenci@example.com", x: 0.677, y: 0.3392, w: 0.25, h: 0.0143 },
+          { text: "0500 000 00 00", x: 0.677, y: 0.3558, w: 0.14, h: 0.0143 },
+        ],
+        declaredLabelLines: [
+          { text: "Yapacağı Staj", x: 0.511, y: 0.455, w: 0.11, h: 0.010 },
+          { text: "Türü ve", x: 0.511, y: 0.466, w: 0.06, h: 0.010 },
+          { text: "Gün Sayısı", x: 0.511, y: 0.477, w: 0.09, h: 0.010 },
+        ],
+        declaredValueY: 0.464,
+      }),
+      "pdf-wrapped-clean",
+    );
+    expect(wrapped.ext.conflicts).toEqual([]);
+    expect(wrapped.ext.uncertainFields.size).toBe(0);
+    expect(wrapped.ext.values.companyName).toBe("Örnek Uzun Kurgu Yazılım Teknolojileri A.Ş.");
+    expect(wrapped.ext.values.activityArea).toBe("Yazılım geliştirme");
+    expect(wrapped.ext.values.studentEmail).toBe("deneme.ogrenci@example.com");
+    expect(wrapped.ext.values.studentPhone).toBe("0500 000 00 00");
+    expect(wrapped.ext.values.declaredInternshipDays).toBe("Yaz stajı, 20 gün");
+    for (const ruleId of K_RULES) {
+      expect(wrapped.findings.get(ruleId), `wrapped ${ruleId}`).toBe("pass");
+    }
+
+    // 2. Ambiguous second line of company name sitting between Adı and Faaliyet Alanı -> uncertain (not half value!)
+    const ambiguousCompany = evaluateExtractedKRules(
+      buildWordExportLikePdfPreview({
+        companyNameLines: [
+          { text: "Örnek Uzun Kurgu Yazılım", y: 0.3868 },
+          { text: "Teknolojileri A.Ş.", y: 0.4090 },
+        ],
+      }),
+      "pdf-ambiguous-company",
+    );
+    expect(ambiguousCompany.ext.uncertainFields.has("companyName")).toBe(true);
+    expect(ambiguousCompany.ext.values.companyName).toBeUndefined();
+    expect(ambiguousCompany.findings.get("EK1-05")).toBe("uncertain");
+    expect(ambiguousCompany.findings.get("EK1-06")).toBe("uncertain");
+
+    // 3. Unresolvable phone fragment directly under merged label x0 -> uncertain (not false issue!)
+    const ambiguousPhone = evaluateExtractedKRules(
+      buildWordExportLikePdfPreview({
+        emailLines: [
+          { text: "E-Posta Adresi /Telefon deneme.ogrenci@example.com", x: 0.475, y: 0.3392, w: 0.4564, h: 0.0143 },
+          { text: "No", x: 0.475, y: 0.3532, w: 0.0206, h: 0.0120 },
+          { text: "/ 0500 000 00 00", x: 0.475, y: 0.3655, w: 0.1366, h: 0.0143 },
+        ],
+      }),
+      "pdf-ambiguous-phone",
+    );
+    expect(ambiguousPhone.ext.uncertainFields.has("studentEmail")).toBe(true);
+    expect(ambiguousPhone.ext.uncertainFields.has("studentPhone")).toBe(true);
+    expect(ambiguousPhone.findings.get("EK1-04")).toBe("uncertain");
   });
 });
