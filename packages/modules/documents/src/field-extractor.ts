@@ -491,7 +491,7 @@ function extractDocumentTitleFromText(raw: string): string | undefined {
 }
 
 function extractApprovalDateFromText(raw: string): string | undefined {
-  const matches = [...raw.normalize("NFC").matchAll(/(?:^|[\s\r\n])tar[iİı]h\s*:\s*([^\r\n]*?)(?=\s*[iİı]mza\s*:|$)/giu)];
+  const matches = [...raw.normalize("NFC").matchAll(/(?:^|[\s\r\n])(?:onay\s+)?tar[iİı]h[iİı]?\s*(?::|\|)\s*([^\r\n]*?)(?=\s*[iİı]mza\s*:|$)/giu)];
   const last = matches.at(-1);
   return last === undefined ? undefined : (last[1] ?? "").trim();
 }

@@ -555,6 +555,32 @@ describe("EK-1 real form extraction (DOCX and PDF layouts)", () => {
     });
   });
 
+  it("reads Onay Tarihi from the student approval row and ignores the commission date", () => {
+    const preview = buildTurkishPdfPreview({
+      studentApprovalDate: "20.12.2026",
+      commissionDate: "31.12.2026",
+    });
+    const studentApprovalSegment = preview.pages[0]!.segments.find((segment) =>
+      segment.text.startsWith("Tarih: 20.12.2026"),
+    );
+    expect(studentApprovalSegment).toBeDefined();
+    const labeledPreview = {
+      ...preview,
+      pages: preview.pages.map((page) => ({
+        ...page,
+        segments: page.segments.map((segment) =>
+          segment === studentApprovalSegment
+            ? { ...segment, text: "Onay Tarihi | 20.12.2026" }
+            : segment,
+        ),
+      })),
+    };
+
+    const ext = extractFieldsFromPreview(labeledPreview, { id: "pdf-onay-date", type: "pdf", version: 1 });
+    expect(ext.values.studentApprovalDate).toBe("20.12.2026");
+    expect(ext.values.studentApprovalDate).not.toContain("31.12.2026");
+  });
+
   it("extracts merged label+value segments in narrow PDF columns without mixing adjacent columns", () => {
     const seg = (text: string, x: number, y: number, w = 0.35, h = 0.015) => ({
       text,
@@ -1072,5 +1098,28 @@ describe("EK-1 real form extraction (DOCX and PDF layouts)", () => {
     expect(ambiguousPhone.ext.uncertainFields.has("studentEmail")).toBe(true);
     expect(ambiguousPhone.ext.uncertainFields.has("studentPhone")).toBe(true);
     expect(ambiguousPhone.findings.get("EK1-04")).toBe("uncertain");
+  });
+
+  it("keeps the missing calendar end uncertain and names the internship year", () => {
+    const finding = evaluateRule(
+      "EK1-26",
+      {
+        document: { id: "calendar-2027", type: "pdf", version: 1 },
+        values: {
+          internshipStart: "03.08.2027",
+          internshipEnd: "28.08.2027",
+          saturdayWork: "H",
+          declaredInternshipDays: "20 gün",
+        },
+      },
+      {
+        ...referenceContext,
+        calendar: { internshipWindows: [{ year: 2027, start: "2027-07-03" }] },
+      },
+    );
+
+    expect(finding.status).toBe("uncertain");
+    expect(finding.explanation).toBe("2027 yaz stajı için son tarih henüz yayımlanmadı; komisyon kontrol edecek.");
+    expect(finding.explanation).not.toContain("2027-09");
   });
 });

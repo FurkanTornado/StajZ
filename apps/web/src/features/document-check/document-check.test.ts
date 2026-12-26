@@ -49,6 +49,7 @@ import {
 } from "./geometry.js";
 import { createMockDocumentCheckClient } from "./mock-client.js";
 import { buildSyntheticEk1Pdf, buildSyntheticScanPng } from "./mock-fixtures.js";
+import { getMarkerBadgeSide } from "./marker-hit-area.js";
 import { documentCheckRoutes } from "./routes.js";
 import { getToneStyles } from "./styles.js";
 import type {
@@ -347,14 +348,51 @@ describe("document-check findings model (all 5 locations and all 5 statuses)", (
     expect(uncertainHtml).not.toContain(">Gönderimi engeller<");
   });
 
-  it("uses multiply blend mode and low-opacity fills so overlay markers never wash out document text", () => {
+  it("uses translucent highlighter colors and a thin selected edge without marker outlines", () => {
+    const expectedColors = {
+      blocking: [
+        "var(--document-marker-blocking-fill)",
+        "var(--document-marker-blocking-fill-active)",
+        "var(--document-marker-blocking-outline)",
+      ],
+      review: [
+        "var(--document-marker-review-fill)",
+        "var(--document-marker-review-fill-active)",
+        "var(--document-marker-review-outline)",
+      ],
+      pass: [
+        "var(--document-marker-pass-fill)",
+        "var(--document-marker-pass-fill-active)",
+        "var(--document-marker-pass-outline)",
+      ],
+    } as const;
+
     for (const tone of ["blocking", "review", "pass", "technical", "neutral"] as const) {
       const styles = getToneStyles(tone);
       expect(styles.markerStyle.mixBlendMode).toBe("multiply");
       expect(styles.activeMarkerStyle.mixBlendMode).toBe("multiply");
-      expect(String(styles.markerStyle.backgroundColor)).not.toContain("62%");
-      expect(String(styles.activeMarkerStyle.backgroundColor)).not.toContain("78%");
+      expect(String(styles.markerStyle.boxShadow)).toMatch(/^0 0 0 2px /);
+      expect(String(styles.activeMarkerStyle.boxShadow)).toMatch(/^0 0 0 3\.5px /);
+      expect(styles.markerStyle.outline).toBeUndefined();
+      expect(styles.activeMarkerStyle.outline).toBeUndefined();
+      expect(styles.markerStyle.outlineWidth).toBeUndefined();
+      expect(styles.activeMarkerStyle.outlineWidth).toBeUndefined();
     }
+
+    for (const tone of ["blocking", "review", "pass"] as const) {
+      const [fill, activeFill, outline] = expectedColors[tone];
+      const styles = getToneStyles(tone);
+      expect(styles.markerStyle.backgroundColor).toBe(fill);
+      expect(styles.markerStyle.boxShadow).toBe(`0 0 0 2px ${fill}`);
+      expect(styles.activeMarkerStyle.backgroundColor).toBe(activeFill);
+      expect(styles.activeMarkerStyle.boxShadow).toBe(`0 0 0 3.5px ${outline}`);
+    }
+  });
+
+  it("places the count badge 8px to the right when it fits and to the left when it does not", () => {
+    const overlay = { left: 0, right: 400 };
+    expect(getMarkerBadgeSide({ left: 300, right: 360 }, overlay, 24)).toBe("right");
+    expect(getMarkerBadgeSide({ left: 340, right: 380 }, overlay, 24)).toBe("left");
   });
 
   it("groups co-located findings together and never creates markers for document-wide findings", () => {

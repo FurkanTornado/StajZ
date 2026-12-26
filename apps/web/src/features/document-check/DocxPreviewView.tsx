@@ -42,10 +42,14 @@ function renderPlainOrRangeText(
   }
 
   const toneStyles = getToneStyles(group.primaryTone);
+  const isSelected = group.findings.some((finding) => finding.findingId === selectedFindingId);
   return (
     <>
       {slice.before}
-      <mark className="rounded-xs border px-1 py-0.5 font-semibold" style={toneStyles.badgeStyle}>
+      <mark
+        className="rounded-xs border px-1 py-0.5 font-semibold"
+        style={isSelected ? toneStyles.activeSurfaceStyle : toneStyles.surfaceStyle}
+      >
         {slice.highlight}
       </mark>
       {slice.after}
