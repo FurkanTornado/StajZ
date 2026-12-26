@@ -3,7 +3,9 @@ import { Value } from "@sinclair/typebox/value";
 import { TextExtractionResultSchema } from "@stajz/contracts";
 import { strToU8, zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
+import { OPS } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { DocumentReadError, readDocument } from "./index.js";
+import { pdfImageRegions } from "./pdf-reader.js";
 import {
   buildSyntheticDocx,
   buildSyntheticJpeg,
@@ -196,6 +198,48 @@ describe("document adapter readers", () => {
     if (scanResult.preview.kind === "pdf") {
       expect(scanResult.preview.hasEmbeddedText).toBe(false);
     }
+  });
+
+  it("records embedded PDF image regions without changing the safe preview", async () => {
+    const result = await readDocument(buildSyntheticPdf({ pages: [[]], imageRect: [100, 200, 80, 40] }), { id: "pdf-image", type: "pdf", version: 1 });
+    expect(result.pdfImageInspectionComplete).toBe(true);
+    expect(result.pdfImages).toHaveLength(1);
+    expect(result.pdfImages?.[0]?.location).toMatchObject({ kind: "page_region", page: 1 });
+    expect(result.preview.kind).toBe("pdf");
+    if (result.preview.kind === "pdf") expect(result.preview.pages[0]?.segments).toEqual([]);
+  });
+
+  it("places every part of a repeated or grouped image operator", () => {
+    const viewport = { transform: [1, 0, 0, -1, 0, 100], width: 100, height: 100 };
+    const positions = new Float32Array([10, 10, 50, 60]);
+    const entries = [{ transform: [20, 0, 0, 20, 10, 10] }, { transform: [20, 0, 0, 20, 50, 60] }];
+    const expected = [
+      { x: 0.1, y: 0.7, width: 0.2, height: 0.2 },
+      { x: 0.5, y: 0.2, width: 0.2, height: 0.2 },
+    ];
+    for (const [op, args] of [
+      [OPS.paintImageXObjectRepeat, ["img", 20, 20, positions]],
+      [OPS.paintImageMaskXObjectRepeat, [{}, 20, 0, 0, 20, positions]],
+      [OPS.paintInlineImageXObjectGroup, [{}, entries]],
+      [OPS.paintImageMaskXObjectGroup, [entries]],
+    ] as const) {
+      const regions = pdfImageRegions({ fnArray: [op], argsArray: [args] }, viewport, 1);
+      expect(regions.map((region) => region.location)).toMatchObject(expected);
+    }
+  });
+
+  it.each([
+    ["an undecodable image", "/Width 10 /Height 10 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode"],
+    ["an image over the pixel limit", "/Width 100 /Height 100 /ColorSpace /DeviceRGB /BitsPerComponent 8"],
+  ])("keeps reading text but reports incomplete image inspection for %s", async (_name, dictionary) => {
+    const bytes = buildSyntheticPdf({
+      pages: [[{ text: "metin", x: 10, y: 10 }]],
+      imageRect: [100, 200, 80, 40],
+      image: { dictionary, data: "bozuk" },
+    });
+    const result = await readDocument(bytes, { id: "pdf-bad-image", type: "pdf", version: 1 }, { limits: { maxImagePixels: 1_000 } });
+    expect(result.pdfImageInspectionComplete).toBe(false);
+    expect(result.extraction).toMatchObject({ status: "success", text: "metin" });
   });
 
   it("validates PNG/JPEG headers and marks images for OCR", async () => {

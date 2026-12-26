@@ -49,6 +49,7 @@ import {
   sanitizeLocationForDocument,
   type FieldExtractionResult,
 } from "./field-extractor.js";
+import { applyPdfImageDecisions } from "./pdf-image-rules.js";
 
 export interface VerificationAiConfig {
   readonly disabled?: boolean;
@@ -137,7 +138,7 @@ function findingRequiresHumanReview(finding: Finding): boolean {
   return (
     finding.status === "uncertain" ||
     finding.status === "technical_error" ||
-    (finding.status === "issue" && (finding.sourceType === "ai" || finding.aiExecution !== undefined))
+    (finding.status === "issue" && (finding.sourceType === "ai" || finding.aiExecution !== undefined || ["EK1-19", "EK1-20", "EK1-22"].includes(finding.ruleId)))
   );
 }
 
@@ -858,6 +859,14 @@ export async function verifyDocument(input: VerifyDocumentInput): Promise<Verify
         );
       }
     }
+  }
+
+  if (preview.kind === "pdf") {
+    pFindings = applyPdfImageDecisions(pFindings, {
+      pages: preview.pages,
+      images: readResult.pdfImages ?? [],
+      inspectionComplete: readResult.pdfImageInspectionComplete !== false,
+    });
   }
 
   const allFindings = [...kFindings, ...mFindings, ...pFindings]

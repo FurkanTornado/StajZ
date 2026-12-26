@@ -1,5 +1,5 @@
 import type { DocumentReference, FindingLocation, TextExtractionResult } from "@stajz/contracts";
-import { getDocument, Util, VerbosityLevel } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { getDocument, OPS, Util, VerbosityLevel } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { TextItem } from "pdfjs-dist/types/src/display/api.js";
 import { sanitizePlainText } from "./sanitize-text.js";
 import {
@@ -9,9 +9,159 @@ import {
   type DocumentReadResult,
   type PdfPreviewPage,
   type PdfPreviewSegment,
+  type PdfImageRegion,
 } from "./types.js";
 
 const PDF_MAGIC = [0x25, 0x50, 0x44, 0x46, 0x2d]; // %PDF-
+type Matrix = number[];
+
+export interface PdfOperatorList {
+  readonly fnArray: readonly number[];
+  readonly argsArray: readonly unknown[];
+}
+
+interface PdfViewport {
+  readonly transform: number[];
+  readonly width: number;
+  readonly height: number;
+}
+
+function toMatrix(value: unknown): Matrix {
+  return Array.from(value as ArrayLike<number>, Number);
+}
+
+/** Placement of every image painted by one operator, each relative to the current transform. */
+function imagePlacements(op: number, args: unknown[]): Matrix[] {
+  switch (op) {
+    case OPS.paintImageXObject:
+    case OPS.paintInlineImageXObject:
+    case OPS.paintImageMaskXObject:
+    case OPS.paintSolidColorImageMask:
+      return [[1, 0, 0, 1, 0, 0]];
+    case OPS.paintImageXObjectRepeat: {
+      const [, scaleX, scaleY, positions] = args as [unknown, number, number, ArrayLike<number>];
+      return pairs(positions).map(([x, y]) => [scaleX, 0, 0, scaleY, x, y]);
+    }
+    case OPS.paintImageMaskXObjectRepeat: {
+      const [, scaleX, skewX, skewY, scaleY, positions] = args as [unknown, number, number, number, number, ArrayLike<number>];
+      return pairs(positions).map(([x, y]) => [scaleX, skewX, skewY, scaleY, x, y]);
+    }
+    case OPS.paintInlineImageXObjectGroup:
+      return (args[1] as { transform: unknown }[]).map((entry) => toMatrix(entry.transform));
+    case OPS.paintImageMaskXObjectGroup:
+      return (args[0] as { transform: unknown }[]).map((entry) => toMatrix(entry.transform));
+    default:
+      return [];
+  }
+}
+
+function pairs(values: ArrayLike<number>): [number, number][] {
+  return Array.from({ length: values.length / 2 }, (_, index) => [values[index * 2]!, values[index * 2 + 1]!]);
+}
+
+export function pdfImageRegions(operatorList: PdfOperatorList, viewport: PdfViewport, page: number): PdfImageRegion[] {
+  const output: PdfImageRegion[] = [];
+  const stack: Matrix[] = [];
+  let ctm: Matrix = [1, 0, 0, 1, 0, 0];
+
+  operatorList.fnArray.forEach((op, index) => {
+    const args = (operatorList.argsArray[index] ?? []) as unknown[];
+    switch (op) {
+      case OPS.save:
+        stack.push(ctm);
+        return;
+      case OPS.restore:
+      case OPS.paintFormXObjectEnd:
+      case OPS.endAnnotation:
+        ctm = stack.pop() ?? ctm;
+        return;
+      case OPS.transform:
+        ctm = Util.transform(ctm, toMatrix(args));
+        return;
+      case OPS.paintFormXObjectBegin:
+        stack.push(ctm);
+        if (args[0]) ctm = Util.transform(ctm, toMatrix(args[0]));
+        return;
+      case OPS.beginAnnotation:
+        // Annotation appearances are placed relative to the page, not to the preceding content.
+        stack.push(ctm);
+        ctm = Util.transform(toMatrix(args[2]), toMatrix(args[3]));
+        return;
+      default:
+        for (const placement of imagePlacements(op, args)) {
+          const [a, b, c, d, e, f] = Util.transform(viewport.transform, Util.transform(ctm, placement)) as [number, number, number, number, number, number];
+          const xs = [e, e + a, e + c, e + a + c];
+          const ys = [f, f + b, f + d, f + b + d];
+          const x0 = Math.max(0, Math.min(...xs));
+          const y0 = Math.max(0, Math.min(...ys));
+          const x1 = Math.min(viewport.width, Math.max(...xs));
+          const y1 = Math.min(viewport.height, Math.max(...ys));
+          if (x1 > x0 && y1 > y0) {
+            output.push({ location: toPageRegion(page, x0, y0, x1, y1, viewport.width, viewport.height) });
+          }
+        }
+    }
+  });
+  return output;
+}
+
+type PdfPage = Awaited<ReturnType<Awaited<ReturnType<typeof getDocument>["promise"]>["getPage"]>>;
+
+/**
+ * pdf.js resolves getOperatorList even when its worker fails part-way (e.g. an image over maxImageSize),
+ * leaving a silently truncated list. Only a successful stream delivers a last chunk, so watch for it.
+ */
+async function readOperatorList(page: PdfPage): Promise<{ operatorList: PdfOperatorList; complete: boolean }> {
+  const internal = page as unknown as { _renderPageChunk(chunk: { lastChunk: boolean }, state: unknown): void };
+  const renderChunk = internal._renderPageChunk;
+  let complete = false;
+  internal._renderPageChunk = function (this: unknown, chunk, state) {
+    complete ||= chunk.lastChunk;
+    renderChunk.call(this, chunk, state);
+  };
+  const operatorList = await page.getOperatorList();
+  return { operatorList, complete };
+}
+
+/** pdf.js reports an image it could not decode as null image data while keeping its paint operator. */
+async function allImagesDecoded(page: PdfPage, operatorList: PdfOperatorList): Promise<boolean> {
+  const objectIds = operatorList.fnArray.flatMap((op, index) =>
+    op === OPS.paintImageXObject || op === OPS.paintImageXObjectRepeat
+      ? [(operatorList.argsArray[index] as [string])[0]]
+      : [],
+  );
+  const decoded = await Promise.all(
+    objectIds.map(
+      (id) =>
+        new Promise<boolean>((resolve) => {
+          const store = id.startsWith("g_") ? page.commonObjs : page.objs;
+          store.get(id, (data: unknown) => resolve(data !== null));
+        }),
+    ),
+  );
+  return decoded.every(Boolean);
+}
+
+async function inspectPageImages(page: PdfPage, pageNumber: number): Promise<{ images: PdfImageRegion[]; complete: boolean }> {
+  const viewport = page.getViewport({ scale: 1.0 });
+  const images: PdfImageRegion[] = [];
+  try {
+    const { operatorList, complete } = await readOperatorList(page);
+    images.push(...pdfImageRegions(operatorList, viewport, pageNumber));
+    for (const annotation of await page.getAnnotations({ intent: "display" })) {
+      if (annotation.subtype !== "Stamp" || !Array.isArray(annotation.rect)) continue;
+      const [x0, y0, x1, y1] = annotation.rect as [number, number, number, number];
+      const [ax, ay] = viewport.convertToViewportPoint(x0, y0) as [number, number];
+      const [bx, by] = viewport.convertToViewportPoint(x1, y1) as [number, number];
+      images.push({
+        location: toPageRegion(pageNumber, Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by), viewport.width, viewport.height),
+      });
+    }
+    return { images, complete: complete && (await allImagesDecoded(page, operatorList)) };
+  } catch {
+    return { images, complete: false };
+  }
+}
 
 interface PositionedSpan {
   readonly text: string;
@@ -153,6 +303,7 @@ export async function readPdf(
     disableFontFace: true,
     useSystemFonts: false,
     stopAtErrors: true,
+    maxImageSize: limits.maxImagePixels,
     verbosity: VerbosityLevel.ERRORS,
   });
 
@@ -173,6 +324,8 @@ export async function readPdf(
     }
 
     const pages: PdfPreviewPage[] = [];
+    const pdfImages: PdfImageRegion[] = [];
+    let pdfImageInspectionComplete = true;
     const segments: Extract<TextExtractionResult, { status: "success" }>["segments"] = [];
     const textParts: string[] = [];
 
@@ -184,6 +337,9 @@ export async function readPdf(
           throw new DocumentReadError("unsupported_file", "pdf_javascript_detected", "JavaScript içeren PDF sayfası kabul edilmez.");
         }
         const viewport = page.getViewport({ scale: 1.0 });
+        const inspection = await inspectPageImages(page, pageNumber);
+        pdfImages.push(...inspection.images);
+        pdfImageInspectionComplete &&= inspection.complete;
         const content = await page.getTextContent();
         const spans: PositionedSpan[] = [];
 
@@ -237,6 +393,8 @@ export async function readPdf(
       needsOcr: !hasEmbeddedText,
       uncertainCells: [],
       securityNotes: [],
+      pdfImages,
+      pdfImageInspectionComplete,
     };
   } catch (error) {
     if (error instanceof DocumentReadError) throw error;
