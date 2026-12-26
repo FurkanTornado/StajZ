@@ -372,7 +372,7 @@ describe("document-check findings model (all 5 locations and all 5 statuses)", (
       expect(styles.markerStyle.mixBlendMode).toBe("multiply");
       expect(styles.activeMarkerStyle.mixBlendMode).toBe("multiply");
       expect(String(styles.markerStyle.boxShadow)).toMatch(/^0 0 0 2px /);
-      expect(String(styles.activeMarkerStyle.boxShadow)).toMatch(/^0 0 0 3\.5px /);
+      expect(String(styles.activeMarkerStyle.boxShadow)).toMatch(/^0 0 0 2px white, 0 0 0 3px /);
       expect(styles.markerStyle.outline).toBeUndefined();
       expect(styles.activeMarkerStyle.outline).toBeUndefined();
       expect(styles.markerStyle.outlineWidth).toBeUndefined();
@@ -385,11 +385,11 @@ describe("document-check findings model (all 5 locations and all 5 statuses)", (
       expect(styles.markerStyle.backgroundColor).toBe(fill);
       expect(styles.markerStyle.boxShadow).toBe(`0 0 0 2px ${fill}`);
       expect(styles.activeMarkerStyle.backgroundColor).toBe(activeFill);
-      expect(styles.activeMarkerStyle.boxShadow).toBe(`0 0 0 3.5px ${outline}`);
+      expect(styles.activeMarkerStyle.boxShadow).toBe(`0 0 0 2px white, 0 0 0 3px ${outline}`);
     }
   });
 
-  it("places the count badge 8px to the right when it fits and to the left when it does not", () => {
+  it("places the count badge 3px to the right when it fits and to the left when it does not", () => {
     const overlay = { left: 0, right: 400 };
     expect(getMarkerBadgeSide({ left: 300, right: 360 }, overlay, 24)).toBe("right");
     expect(getMarkerBadgeSide({ left: 340, right: 380 }, overlay, 24)).toBe("left");

@@ -3,7 +3,7 @@ import { useCallback } from "react";
 type Rect = { left: number; right: number; top: number; bottom: number };
 type HorizontalBounds = Pick<Rect, "left" | "right">;
 
-const MARKER_BADGE_GAP = 8;
+const MARKER_BADGE_GAP = 3;
 
 export function getMarkerBadgeSide(
   marker: HorizontalBounds,

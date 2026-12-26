@@ -21,7 +21,7 @@ function markerStyles(fill: string, activeFill: string, outline: string) {
     activeMarkerStyle: {
       borderColor: "transparent",
       backgroundColor: activeFill,
-      boxShadow: `0 0 0 3.5px ${outline}`,
+      boxShadow: `0 0 0 2px white, 0 0 0 3px ${outline}`,
       mixBlendMode: "multiply" as const,
     },
     surfaceStyle: {

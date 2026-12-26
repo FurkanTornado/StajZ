@@ -111,7 +111,7 @@ export function PublicKnowledgePage({ context }: { context: PageContext }) {
         {(["Başvuru", "Ücretli staj", "Staj sonrası"] as const).map((group) => (
           <section key={group} aria-labelledby={`official-${group}`} className="space-y-2">
             <h3 id={`official-${group}`} className="text-lg font-semibold">{group}</h3>
-            <div className="divide-y rounded-xl border border-border bg-background px-4">
+            <div className="divide-y divide-border rounded-xl border border-border bg-background px-4">
               {officialDocuments.filter((doc) => doc.group === group).map((doc) => {
                 const form = doc.url === "https://kalite.balikesir.edu.tr/formlar";
                 return <div key={doc.title} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-center sm:justify-between">

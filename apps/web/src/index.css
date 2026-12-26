@@ -57,13 +57,13 @@
 .marker-count-badge {
   position: absolute;
   top: 50%;
-  left: calc(100% + 8px);
+  left: calc(100% + 3px);
   transform: translateY(-50%);
   white-space: nowrap;
   pointer-events: none;
 }
 
 [data-marker-badge-side="left"] .marker-count-badge {
-  right: calc(100% + 8px);
+  right: calc(100% + 3px);
   left: auto;
 }
